@@ -1,2 +1,5 @@
-第一行：这是 Git 练习文件。
-第二行：修改我，然后观察 git diff。
+这是 Git 练习文件。
+修改我，然后观察 git diff。
+文件架构------.gitignore为.gitignore文件，主要用于指定Git在版本控制中应忽略的文件和目录。以下是该文件的内容
+         |
+          ---fruits.txt为练习commit的txt文件
