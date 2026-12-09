@@ -12,4 +12,4 @@
                 版本管理说明
                 discard 放弃还没有commit的文件更改
                 reset   把仓库强制回退到某个版本（多人禁止使用）
-                revert  生成反向commit抵消掉某次commit
+                revert  生成反向commit抵消掉某次commit（多人协作时优先使用revert进行回退更改）
