@@ -1,16 +1,11 @@
-# Git 练习仓库
+# Git 练习
 
-项目里的 Git/GitHub 练习目录，不参与正式实验与交付。
+本仓库为学习Git的练习仓库将会存储记录git中遇到的问题
 
-## 练习目标
+## 神经网络 学习
 
-1. 理解工作区、暂存区、本地仓库三个区域。
-2. 完成第一次 `add` 与 `commit`。
-3. 修改文件，观察 `diff` 与 `status` 的变化。
-4. 创建分支、合并分支。
-5. 连接 GitHub 远程仓库并推送。
+本仓库学习目标是完成基于RepVit改进的yolov识别任务将涵盖设计PyTorch与CNN神经网络学习 yolov8 yolov11等课程的学习
 
-## 约定
 
-- 只在 `git_practice/` 内练习，不改项目其他目录。
-- 每次练习后保留提交历史，方便回看。
+## 说明
+本仓库的PyTorch与CNN神经网络笔记根据  https://www.bilibili.com/video/BV1e34y1M7wR/?spm_id_from=333.788.videopod.episodes&vd_source=bbe314569de2e87ad84f89011900d74b&p=9 完成 
