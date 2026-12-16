@@ -154,7 +154,6 @@ git diff --cached
 git diff --cached --check
 git commit -m "补充 Git 复习题与验证方法"
 git status -sb
-```
 
 新增配图时，提交前也要暂存图片。`git add .` 会把当前目录范围内的多种改动一起暂存，可能包括无关删除。只想提交笔记时，明确写出路径更容易检查。`--check` 能检查部分空白问题，图片是否存在仍需单独预览。
 
