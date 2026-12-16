@@ -145,3 +145,156 @@ ssh pi-vpn
 | 提示主机密钥不匹配 | 暂停登录，回到树莓派本机复核指纹及目标地址，保留严格校验。 |
 
 需要传文件或执行单条命令时，把第一部分示例中的 `pi-lan` 换成 `pi-vpn` 即可。项目里的双击连接脚本也是把选地址、核对主机身份和调用 `ssh` 这几步封装起来，密码仍由使用者在终端输入。
+
+# 在树莓派上配置 USB 摄像头和录音设备
+
+项目用的是 USB 摄像头和亚博（YAHBOOM）AI 大模型语音交互模块。摄像头通过 Linux 的视频接口 **V4L2** 提供画面，语音模块通过音频接口 **ALSA** 录音和播放。下面先让系统找到设备，再分别拍一张照片、录一段声音，检查实际效果。
+
+按前文用 `ssh pi-lan` 或 `ssh pi-vpn` 登录。除特别标明的 PowerShell 命令外，下面的命令都在**树莓派终端**中执行。
+
+## 一、连接设备，确认树莓派能识别它们
+
+### 1. 检查 USB 连接
+
+把摄像头插入树莓派的 USB 接口，用支持数据传输的 USB 线把语音模块的 Type-C 接口接到树莓派。可以先接摄像头，再接语音模块，每接入一个设备就执行一次下面的命令，比较新增了哪些条目。
+
+```bash
+lsusb
+lsusb -t
+```
+
+`lsusb` 列出 USB 设备，`lsusb -t` 可以查看各接口加载的驱动。项目中摄像头由 `uvcvideo` 驱动，USB 声卡由 `snd-usb-audio` 驱动。复检时还出现了 CH340 串口，录音和回放直接使用声卡，无需设置串口波特率。
+
+### 2. 找到程序实际使用的接口
+
+```bash
+v4l2-ctl --list-devices
+arecord -l
+aplay -l
+```
+
+如果提示找不到这些命令，可以用 `sudo apt update` 和 `sudo apt install usbutils v4l-utils alsa-utils` 安装检查工具。
+
+如果能列出设备，打开时却提示 `Permission denied`，可运行 `id -nG` 查看当前账户的用户组，再用 `ls -l /dev/video0 /dev/snd/` 核对设备权限。项目中使用的账户已有 `video` 和 `audio` 组权限。
+
+| 要做的事 | 在输出中找什么 | 项目当时的结果 |
+| --- | --- | --- |
+| 读取画面 | 在摄像头名称下找视频节点 | `/dev/video0` 可采集画面 |
+| 录音 | 在 `arecord -l` 中找 USB 声卡 | `USB PnP Audio Device`，声卡 2，设备 0 |
+| 播放 | 在 `aplay -l` 中找 USB 声卡 | 同一张 USB 声卡，设备 0 |
+
+第一次检查时，系统只列出了 HDMI 音频，`arecord -l` 没有列出录音设备。复查连接后才看到了 USB 声卡。遇到这种情况，先检查数据线和接口，再对照插拔前后的设备列表。模块亮灯只能说明有供电，还要确认系统能找到录音接口。
+
+## 二、配置 USB 摄像头，读取一帧画面
+
+### 1. 选择视频节点和采集格式
+
+同一台摄像头可能同时出现 `/dev/video0` 和 `/dev/video1`。先查看候选节点的能力和支持的格式，选择具有 `Video Capture` 能力、能列出图像格式的节点。
+
+```bash
+v4l2-ctl -d /dev/video0 --all
+v4l2-ctl -d /dev/video0 --list-formats-ext
+ls -l /dev/v4l/by-id/
+```
+
+项目中，`rpicam-hello --list-cameras` 曾提示 `No cameras available`，但 V4L2 能列出这台 USB 摄像头，后来也成功读到了画面。检查 USB 摄像头时，可以继续用上面的命令判断。设备编号在重新插拔后可能改变，长期使用时可选用 `/dev/v4l/by-id/` 中指向采集节点的稳定路径。
+
+这台摄像头支持 `YUYV` 和 `MJPG`。项目选用 **MJPG、640 × 480、30 帧/秒**。MJPG 会把每一帧压缩为 JPEG，通常能减少 USB 传输的数据量。
+
+### 2. 用 OpenCV 试拍一张照片
+
+项目为摄像头测试单独创建了 Python 虚拟环境，安装不依赖图形窗口的 OpenCV。下面用一个独立目录演示，已配好环境时可以直接激活原有环境。
+
+```bash
+mkdir -p ~/camera-test
+cd ~/camera-test
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install opencv-python-headless
+```
+
+如果创建虚拟环境时提示缺少 `venv`，先执行 `sudo apt install python3-venv`，再从创建环境那一步继续。
+
+下面把项目中的取帧步骤简化成一次拍照。将整段复制到刚才的终端执行。如果你的采集节点不同，先替换 `/dev/video0`。照片会写入当前目录的 `snapshot.jpg`，再次执行会覆盖同名照片。
+
+```bash
+python - <<'PY'
+import cv2
+
+camera = cv2.VideoCapture("/dev/video0", cv2.CAP_V4L2)
+try:
+    if not camera.isOpened():
+        raise RuntimeError("无法打开摄像头，请检查视频节点、访问权限和占用情况")
+    camera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+    camera.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+    camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    camera.set(cv2.CAP_PROP_FPS, 30)
+    ok, frame = camera.read()
+    if not ok or frame is None:
+        raise RuntimeError("摄像头已打开，但没有读到画面")
+    if not cv2.imwrite("snapshot.jpg", frame):
+        raise RuntimeError("照片保存失败，请检查目录权限和剩余空间")
+    print("已保存 snapshot.jpg，实际宽高为", frame.shape[1], frame.shape[0])
+finally:
+    camera.release()
+PY
+```
+
+拍照后，在电脑上另开一个 PowerShell 窗口，按前文的方法把照片取回并打开检查。跨网络时把 `pi-lan` 换成 `pi-vpn`。
+
+```powershell
+scp pi-lan:camera-test/snapshot.jpg ./snapshot.jpg
+```
+
+### 3. 从单张照片到实时预览
+
+项目中的实时程序会反复读取画面，把处理后的图像编码成 JPEG，供电脑浏览器查看。预览服务只监听树莓派本机，电脑通过 SSH 端口转发访问它。测试结束时，要在启动程序的终端按 `Ctrl+C` 释放摄像头。只关掉浏览器页面，程序还会继续运行。
+
+**设置 30 帧/秒，为什么实际处理速度只有约 8 帧/秒？** 前者是向摄像头请求的采集帧率。项目后续的实时测试还要缩放画面、运行模型、绘制结果并编码 JPEG。整套程序在约 214.5 秒内处理了 1,784 帧，读取失败 0 次，平均约 8.32 帧/秒。这个速度包含上述处理时间，未计入网络传输和浏览器显示时间。
+
+## 三、配置 USB 声卡，录音并回放
+
+### 1. 指定麦克风和播放设备
+
+项目复检时，USB 声卡在录音和播放列表中的编号都是 2，声卡 ID 是 `Device`，设备号是 0。编号可能随插拔顺序变化，所以命令使用 `plughw:CARD=Device,DEV=0`，按声卡 ID 和设备号选择接口。换用其他声卡时，请根据第一节的列表替换 `Device` 和 `0`。
+
+先查看采集和播放开关。下面的命令只读取混音器状态。
+
+```bash
+amixer -c Device scontents
+```
+
+查看麦克风对应的 `Capture` 是否开启，以及扬声器对应的 `Playback` 是否静音。不同声卡显示的控件名称可能不同。
+
+### 2. 录制 10 秒，再用同一张声卡播放
+
+在树莓派终端执行下面的命令。录音开始后，对着模块的麦克风说几次“测试”，观察音量条是否随说话变化。
+
+```bash
+mkdir -p ~/audio-test
+cd ~/audio-test
+audio_file="test-$(date +%Y%m%d-%H%M%S).wav"
+arecord -D plughw:CARD=Device,DEV=0 -t wav -f S16_LE -r 48000 -c 2 -d 10 -V stereo "$audio_file"
+aplay -D plughw:CARD=Device,DEV=0 "$audio_file"
+```
+
+| 参数 | 含义 |
+| --- | --- |
+| `-D` | 选择录音或播放设备，避免声音被送到 HDMI 输出 |
+| `-t wav -f S16_LE` | 保存为 WAV 文件，每个采样值使用 16 位有符号小端整数 |
+| `-r 48000 -c 2` | 采用双声道录音，每个声道每秒采样 48,000 次 |
+| `-d 10 -V stereo` | 录制 10 秒，并分别显示左右声道的音量条 |
+
+**使用 SSH 时，声音从哪里播放？** `aplay` 在树莓派上运行，声音从所选 USB 声卡连接的扬声器播放。电脑的 SSH 窗口只显示命令输出。人在异地时，可以用 `echo "$audio_file"` 查看文件名，再用前文的 `scp` 方法把录音取回电脑试听。
+
+### 3. 回放时听不到声音怎么办
+
+项目第一次录了 5 秒，回放时没听到声音。检查发现录音信号很弱，扬声器没有静音，麦克风采集也已开启。后来按相同音频格式重新录了 10 秒，回放时能听到测试词。期间没有调整混音器音量，无法据此确定第一次无声的原因。
+
+| 可能遇到的问题 | 下一步检查 |
+| --- | --- |
+| 说话时音量条几乎不动 | 核对 `arecord -l` 中的输入设备，检查麦克风采集开关、录音增益和说话距离。 |
+| 音量条有变化，但回放无声 | 核对 `aplay -l` 中的输出设备、扬声器连接和静音状态。把 WAV 文件复制到电脑试听，有助于区分录音和播放问题。 |
+| 重启后提示找不到设备 | 重新查看声卡 ID 和设备号，按当前结果更新 `-D` 后的参数。 |
+
+能听清测试词，就验证了麦克风采集和扬声器回放。语音转文字、唤醒词识别还需要另外测试。
