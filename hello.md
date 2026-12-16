@@ -328,17 +328,7 @@ git log --left-right --oneline main...origin/main
 
 <a id="quiz" name="quiz"></a>
 
-## 只读练习
 
-这些命令只查看已有记录，不会改动分支或工作文件。建议先猜结果，再打开答案。
-
-```powershell
-git show --name-status --oneline 3e921ba
-git log --oneline 3917459..002d38c
-git rev-list --count 002d38c..4556845
-git diff --stat 002d38c 4556845
-git log --first-parent --oneline -2 4556845
-```
 
 <details>
 <summary>查看答案：为什么两条提交可以对应零个文件变化？</summary>
