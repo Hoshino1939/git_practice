@@ -137,7 +137,7 @@ ssh pi-vpn
 
 在设备列表中确认树莓派在线，再看 `tailscale ping` 是否收到响应。最后一条命令才是实际登录。登录后再次执行 `echo "$SSH_CONNECTION"`，第三项应变为树莓派的 Tailscale 地址。这样就能确认新会话使用了跨网络入口。
 
-| 现象 | 下一步检查 |
+| 可能遇到的问题 | 下一步检查 |
 | --- | --- |
 | 树莓派显示离线 | 检查供电、网络、两端授权和树莓派的 `tailscaled` 服务。 |
 | Tailscale 能通，SSH 连接超时 | 用 `Test-NetConnection <树莓派的Tailscale地址> -Port 22` 检查端口，再核对 SSH 服务及私有网络的访问规则。 |
