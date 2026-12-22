@@ -1,10 +1,11 @@
+import torch
 from torchvision.datasets import FashionMNIST
 from torchvision import transforms
 import torch.utils.data as Data
 import numpy as np
 import matplotlib.pyplot as plt
 from model import LeNet
-
+import torch.nn as nn
 
 def train_val_data_process():
     train_data = FashionMNIST(
@@ -38,3 +39,21 @@ def train_val_data_process():
 
     return train_dataloader, val_dataloader
 
+def train_model_process(model, train_dataloader, val_dataloader, epochs):
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.001) #优化器
+
+
+    criterion = nn.CrossEntropyLoss() #损失函数
+
+    model = model.to(device)
+
+    best_model_wts = copy.deepcopy(model.state_dict())
+
+    best_acc = 0.0
+
+    train_loss_list = []
+    val_loss_list = []
+    val_acc_list = []
+    since = time.time()
