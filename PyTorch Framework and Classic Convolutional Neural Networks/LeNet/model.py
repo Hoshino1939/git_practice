@@ -16,3 +16,19 @@ class LeNet(nn.Module):
         self.f5 = nn.Linear(in_features=5 * 5 * 16, out_features=120)
         self.f6 = nn.Linear(in_features=120, out_features=84)
         self.f7 = nn.Linear(in_features=84, out_features=10)
+
+    def forward(self, x):
+        x = self.sig(self.c1(x))
+        x = self.s2(x)
+        x = self.sig(self.c3(x))
+        x = self.s4(x)
+        x = self.flatten(x)
+        x = self.f5(x)
+        x = self.f6(x)
+        x = self.f7(x)
+        return x
+
+
+if __name__ == "__main__":
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = LeNet().to(device)
