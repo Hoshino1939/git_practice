@@ -1,0 +1,256 @@
+# 第三章 LeNet-5 网络搭建与实战
+
+前两章从数学原理出发，逐层手算了卷积、池化、激活函数、全连接层与 Softmax 的尺寸变化和参数账单。从本章开始进入 **PyTorch 框架实战阶段**，将第二章 2.1 节推导过的 **LeNet-5** 转化为可运行的工程代码，并建立从模型搭建、结构自检到后续训练测试的标准开发流程。
+
+## 3.1 模块化工程组织与 LeNet-5 模型搭建
+
+初学者在刚接触深度学习代码时，容易把数据集加载、网络结构定义、训练循环和预测测试全部堆进同一个几百行的脚本里。一旦需要更换网络或排查维度报错，修改起来非常困难。因此，规范的 PyTorch 视觉工程通常按职责拆分为独立的模块文件。
+
+### 3.1.1 为什么要把代码拆分成独立的模块文件？
+
+一个完整的分类网络实战项目（如目录中的 `LeNet/` 工程）通常划分为以下三个核心脚本：
+
+| 脚本文件 | 核心职责 | 模块化拆分的好处 |
+| --- | --- | --- |
+| `model.py` | 单独定义神经网络类（如 `LeNet`），并在文件末尾附带输入输出维度与参数量的自检逻辑 | 网络结构与具体数据集解耦；后续迁移到 AlexNet 等新模型时只需替换或新增模型文件 |
+| `train.py` | 负责数据集读取与预处理、损失函数与优化器配置、训练与验证轮次循环、最优权重保存 | 训练流程框架高度通用，通过 `from model import LeNet` 即可直接载入模型 |
+| `model_test.py` | 负责实例化模型结构、加载训练保存的权重文件，在测试集或单张样本上评估准确率与推理结果 | 推理评估与训练过程彻底隔离，避免测试代码意外触发梯度更新或污染权重 |
+
+本节聚焦第一步：**编写并彻底读懂 `model.py`**，确保在进入耗时的训练循环之前，模型的每一层张量形状和全网 61,706 个可训练参数都与第二章 2.1.3 的手算结果严丝合缝。
+
+### 3.1.2 PyTorch 定义神经网络的底层骨架：`nn.Module`、`__init__` 与 `forward`
+
+在 PyTorch 中，无论是单个卷积层、单个全连接层，还是由许多层拼成的整张 LeNet-5，本质上都是 **`torch.nn.Module`** 的子类。自定义一个网络模型固定包含“继承基类、在 `__init__` 中准备层零件、在 `forward` 中连接前向计算流水线”三步。
+
+![三栏对照图：左栏展示 nn.Module 中 __init__ 备料与 forward 连接前向流水线的分工；中栏展示四维张量 (N, C, H, W) 从 (N, 1, 28, 28) 到 (N, 10) 的逐层形状与参数量；右栏解释为什么 forward 末尾直接返回 Logits 而不写 Softmax。](picture/lenet5-pytorch-tensor-flow.png)
+
+*图 3-1　PyTorch 搭建 LeNet-5 的核心机制。左栏看模型类的结构职责，中栏跟踪四维批次张量的形状与参数变化，右栏理解输出层与交叉熵损失函数的衔接约定。*
+
+对照图 3-1 左栏，理解模型类的三个核心语法要求：
+
+1. **继承 `nn.Module` 并调用父类初始化 `super().__init__()`**
+   自定义类写作 `class LeNet(nn.Module):`，且在 `__init__` 方法的第一行必须执行 `super(LeNet, self).__init__()`（在 Python 3 中可简写为 `super().__init__()`）。这行代码会在实例内部创建用于登记可训练参数的字典（`_parameters`）和登记子层的字典（`_modules`）。只有完成这一步，PyTorch 才能：
+   - 用 `model.parameters()` 自动收集全网所有权重和偏置交给优化器更新；
+   - 用 `model.to(device)` 一键把所有层的参数搬运到显卡（GPU）或处理器（CPU）；
+   - 用 `model.train()` 和 `model.eval()` 统一切换全网各层的训练态与测试态（例如控制第二章讲过的 Dropout 开关）。
+   若漏写 `super().__init__()`，给 `self.c1` 赋值时会立即抛出 `AttributeError: cannot assign module before Module.__init__() call`。
+
+2. **`__init__(self)`：实例化各个网络层（准备零件）**
+   在 `__init__` 中，按照第二章定好的超参数，把卷积层、激活函数、池化层、展平层和全连接层实例化并绑定为 `self` 的属性（如 `self.c1 = nn.Conv2d(...)`）。此时只是创建了层对象并随机初始化了内部的权重与偏置，**还没有规定先算哪一层、后算哪一层**。
+
+3. **`forward(self, x)`：规定前向传播计算路径（连接流水线）**
+   对应第一章 1.2 的**前向传播**。方法接收输入张量 `x`，按实际层序依次调用 `__init__` 中准备好的层对象，最后 `return x` 返回输出张量。
+
+> **补充说明（Remark）｜为什么卷积层和全连接层必须分别实例化，而 Sigmoid 激活层可以只实例化一个反复调用？**
+>
+> 关键在于**该层内部是否保存独立的可训练参数**。
+>
+> - `nn.Conv2d` 和 `nn.Linear` 内部各自持有独立的权重张量 `weight` 和偏置张量 `bias`。例如第 2 层卷积 `c1` 需要学习 `1 → 6` 的 156 个参数，第 4 层卷积 `c3` 需要学习 `6 → 16` 的 2,416 个参数，因此必须分别定义为 `self.c1` 和 `self.c3` 两个不同实例。
+> - `nn.Sigmoid()`、`nn.AvgPool2d(...)` 和 `nn.Flatten()` 属于 **0 参数层**，内部没有需要训练更新的权重。因此在纯数值计算上，只定义一个 `self.sig = nn.Sigmoid()` 并在 `forward` 的四个位置重复调用是完全可行的。不过像池化层 `self.s2` 与 `self.s4` 依然建议按层分开命名，这样阅读代码和打印模型结构表时层次更清晰。
+
+> **补充说明（Remark）｜为什么外部调用模型时写 `output = model(x)`，而不是 `model.forward(x)`？为什么不用手写 `backward`？**
+>
+> - **不要直接调用 `model.forward(x)`**：父类 `nn.Module` 实现了 Python 的可调用接口 `__call__`。执行 `model(x)` 时，PyTorch 会先触发挂载在模型上的前向与反向钩子（Hooks——后面用于统计各层输出尺寸的 `summary` 工具正是依靠这些钩子工作的），然后再自动调用你编写的 `forward(x)`。直接写 `model.forward(x)` 会绕过钩子机制，导致结构统计或某些框架功能失效。
+> - **无需手写反向传播函数 `backward`**：PyTorch 采用**动态计算图与自动求导机制（Autograd）**。当张量 `x` 在 `forward` 中依次流过每个算子时，框架会在后台自动记录每一步运算关系及对应的局部求导公式（如第一章推导的 Sigmoid 导数 `y(1 − y)`、平均池化的 `1 / 4` 梯度均摊等）。训练时只需对标量损失执行一次 `loss.backward()`，系统就会沿计算图反向利用链式法则自动算出全部可训练参数的梯度。
+
+### 3.1.3 从第二章手算公式到 PyTorch 核心层接口的一一映射
+
+在把公式写成代码前，先对齐**张量维度的排列顺序**。
+
+在第一章和第二章手算单张特征图时，我们采用“**高 × 宽 × 通道数（H × W × C）**”的直观记法，例如单张手写数字图为 `28 × 28 × 1`。而在 PyTorch 的二维视觉模块中，网络每次处理的是一小批（Mini-batch）图像，所有特征图统一表示为**四维张量（4D Tensor）**，维度顺序严格固定为：
+
+<p align="center">
+<strong>(N, C, H, W)　即　(批次样本数 Batch_size, 通道数 Channels, 高度 Height, 宽度 Width)</strong>
+</p>
+
+例如，一次送入 64 张 28 × 28 的单通道灰度图，输入张量 `x` 的形状就是 `(64, 1, 28, 28)`；即便测试时只送入 1 张图，也必须保留第 0 维的批次维，写成 `(1, 1, 28, 28)`，而不能传成三维的 `(1, 28, 28)` 或通道在末尾的 `(28, 28, 1)`。
+
+下面将第二章 2.1.3 的每一层与 `torch.nn` 中的核心类逐一对应。
+
+**1. 二维卷积层：`nn.Conv2d`**
+
+常用构造参数为 `nn.Conv2d(in_channels, out_channels, kernel_size, stride=1, padding=0, bias=True)`。
+
+| 参数名 | 对应第二章原理中的符号 | 默认值 | 在 LeNet-5 两层卷积中的取值 |
+| --- | --- | --- | --- |
+| `in_channels` | 输入通道数（单个完整卷积核的深度） | 必填 | `c1` 取 `1`；`c3` 取 `6` |
+| `out_channels` | 输出通道数（本层完整卷积核的个数） | 必填 | `c1` 取 `6`；`c3` 取 `16` |
+| `kernel_size` | 卷积核高宽 `(FH, FW)`（正方形核可简写为单个整数） | 必填 | `c1` 与 `c3` 均取 `5`（等价于 `(5, 5)`） |
+| `stride` | 步长 `S` | `1` | 两层均为 `1`（可省略使用默认值，或显式写出） |
+| `padding` | 每侧零填充格数 `P` | `0` | `c1` 取 `2`（保尺寸 28×28）；`c3` 取 `0`（缩为 10×10） |
+| `bias` | 是否为每个输出通道启用偏置 `b` | `True` | 保持默认 `True`（后续若后接批归一化 BN 层则常设为 `False`） |
+
+实例化后，PyTorch 会在卷积层内部自动创建四维权重张量 `weight`（形状为 `(out_channels, in_channels, FH, FW)`）和一维偏置张量 `bias`（形状为 `(out_channels,)`）：
+
+- `self.c1` 内部：`c1.weight` 形状为 `(6, 1, 5, 5)`（150 个数），`c1.bias` 形状为 `(6,)`（6 个数），合计 **156** 个参数；
+- `self.c3` 内部：`c3.weight` 形状为 `(16, 6, 5, 5)`（2,400 个数），`c3.bias` 形状为 `(16,)`（16 个数），合计 **2,416** 个参数。
+
+**2. 激活函数层：`nn.Sigmoid`**
+
+写作 `self.sig = nn.Sigmoid()`。它对输入张量中的每一个元素独立执行第一章 1.1.2 的 `σ(z) = 1 / (1 + e^(−z))`，**输入是什么形状，输出就是什么形状**，可训练参数量为 **0**。（若在后续 AlexNet 等现代网络中使用 ReLU，只需替换为 `nn.ReLU()`。）
+
+**3. 二维平均池化层：`nn.AvgPool2d`**
+
+常用构造参数为 `nn.AvgPool2d(kernel_size, stride=None, padding=0)`。在 LeNet-5 的 `s2` 和 `s4` 中均写作 `nn.AvgPool2d(kernel_size=2, stride=2)`：
+
+- **留意一个与 `nn.Conv2d` 不同的默认行为**：`nn.Conv2d` 的 `stride` 默认值是 `1`；而 `nn.AvgPool2d`（以及 `nn.MaxPool2d`）的 `stride` 默认值是 `None`，当不传 `stride` 时，PyTorch 会**自动将步长设为与 `kernel_size` 相等**（即第一章 1.8.1 所说的不重叠池化）。为了代码直观易读、避免与卷积层混淆，工程上推荐显式写全 `kernel_size=2, stride=2`。
+- 经过 `s2` 后，张量从 `(N, 6, 28, 28)` 变为 `(N, 6, 14, 14)`；经过 `s4` 后，张量从 `(N, 16, 10, 10)` 变为 `(N, 16, 5, 5)`。
+
+**4. 展平层：`nn.Flatten`**
+
+经过 `s4` 后得到四维特征图 `(N, 16, 5, 5)`，而后面的全连接层要求每个样本是一条一维特征向量。`self.flatten = nn.Flatten()` 的默认参数为 `start_dim=1, end_dim=-1`：
+
+- **为什么必须从第 `1` 维（`start_dim=1`）开始展平，而不能从第 `0` 维展平？** 第 `0` 维 `N` 是批次中的样本张数！如果把第 `0` 维也一起拍扁，`N` 张不同图像的数据就会混成一条长度为 `400N` 的一维向量，彻底破坏样本边界。`nn.Flatten()` 默认保留第 `0` 维 `N` 不动，只将第 `1, 2, 3` 维 `(16, 5, 5)` 合并相乘为 `16 × 5 × 5 = 400`，输出二维张量 **`(N, 400)`**——每一行恰好对应 1 张图片展平后的 400 个特征值。
+
+**5. 全连接层（线性层）：`nn.Linear`**
+
+构造参数为 `nn.Linear(in_features, out_features, bias=True)`，对二维输入 `(N, in_features)` 执行加权求和并加偏置，输出 `(N, out_features)`。
+
+- `self.f5 = nn.Linear(16 * 5 * 5, 120)`（把 `400` 写成 `16 * 5 * 5` 能清晰标明该数值来自 `16` 个通道的 `5 × 5` 特征图，参数量为 `400 × 120 + 120 = 48,120`）；
+- `self.f6 = nn.Linear(120, 84)`（参数量为 `120 × 84 + 84 = 10,164`）；
+- `self.f7 = nn.Linear(84, 10)`（输出 10 个类别的原始得分，参数量为 `84 × 10 + 10 = 850`）。
+
+### 3.1.4 为什么第二章原理图末尾有 Softmax，而 PyTorch 的 `forward` 最后不写 Softmax？
+
+这是把第二章理论转化为 PyTorch 代码时**最关键的一处工程差异**。对照图 3-1 右栏：在第二章图 2-1 中，最后一层明确写着“用 Softmax 输出 10 个分类”；但在 PyTorch 编写的 `LeNet.forward` 中，最后两行直接写成：
+
+```python
+x = self.f7(x)
+return x
+```
+
+既没有在 `__init__` 里定义 `nn.Softmax`，也没有在 `return` 前调用它，而是直接返回了激活前的 10 个原始实数得分（Logits，形状为 `(N, 10)`）。这样做有两个严谨的原因：
+
+1. **与训练阶段交叉熵损失函数 `nn.CrossEntropyLoss()` 的内部实现直接配套。**
+   在下一节训练多分类模型时，PyTorch 标准的多分类损失函数 `nn.CrossEntropyLoss()` **已经在内部集成了 `LogSoftmax`（先做 Softmax 再取自然对数）与负对数似然损失的合并运算**。之所以合并计算，是因为把 Softmax 的指数 `e^z` 与交叉熵的对数 `ln` 合在一起化简，能够利用第二章 2.1.4 讲过的“平移不变性（减去最大得分）”彻底避免 `e^z` 数值上溢，也能避免先算出极小概率 `0` 再取 `ln(0)` 导致负无穷（`NaN`）数值崩溃。
+   **如果我们在 `forward` 末尾自己先加了一层 `Softmax`，再把输出的概率送进 `nn.CrossEntropyLoss()`，就相当于对数据连续做了两次 Softmax！** 原本已被压缩到 `(0, 1)` 之间的概率再次取指数归一化，会把高分与低分的差距严重抹平，导致梯度大幅衰减、训练难以正常收敛。
+2. **推理预测阶段直接取最大值下标更高效。**
+   由第二章 2.1.4 可知，自然指数函数严格单调递增，10 个原始得分 `z_k` 中最大的哪一类，经过 Softmax 后的概率 `p_k` 也一定最大。因此在测试阶段只需判断“预测为哪一类”时，直接对 `f7` 输出的 `(N, 10)` 原始得分按行取最大值下标（`torch.argmax(output, dim=1)`）即可得到完全相同的分类结果，还省去了 10 次指数运算；只有在界面展示等需要输出具体百分比置信度（如 `84.38%`）的场合，才在模型外部按需调用一次 `torch.softmax(output, dim=1)`。
+
+### 3.1.5 完整的 LeNet-5 模型代码与结构自检（Sanity Check）
+
+将上述组件组合起来，标准的 `LeNet/model.py` 完整结构与自检写法如下：
+
+```python
+import torch
+from torch import nn
+from torchsummary import summary
+
+
+class LeNet(nn.Module):
+    def __init__(self):
+        super(LeNet, self).__init__()
+        # 第 2 层：卷积层 C1（输入 1×28×28 -> 输出 6×28×28），参数量 (5×5×1 + 1)×6 = 156
+        self.c1 = nn.Conv2d(in_channels=1, out_channels=6, kernel_size=5, stride=1, padding=2)
+        # 经典 LeNet-5 统一采用 Sigmoid 激活函数（0 参数层）
+        self.sig = nn.Sigmoid()
+        # 第 3 层：平均池化层 S2（6×28×28 -> 6×14×14），0 参数层
+        self.s2 = nn.AvgPool2d(kernel_size=2, stride=2)
+        # 第 4 层：卷积层 C3（6×14×14 -> 16×10×10），参数量 (5×5×6 + 1)×16 = 2,416
+        self.c3 = nn.Conv2d(in_channels=6, out_channels=16, kernel_size=5, stride=1, padding=0)
+        # 第 5 层：平均池化层 S4（16×10×10 -> 16×5×5），0 参数层
+        self.s4 = nn.AvgPool2d(kernel_size=2, stride=2)
+
+        # 展平层：保留第 0 维 Batch_size，将 (16, 5, 5) 展平为 400
+        self.flatten = nn.Flatten()
+
+        # 第 6～8 层：三层全连接层（400 -> 120 -> 84 -> 10）
+        self.f5 = nn.Linear(in_features=16 * 5 * 5, out_features=120)
+        self.f6 = nn.Linear(in_features=120, out_features=84)
+        self.f7 = nn.Linear(in_features=84, out_features=10)
+
+    def forward(self, x):
+        # 前半段：两次“卷积 -> Sigmoid 激活 -> 平均池化”提取空间特征
+        x = self.sig(self.c1(x))
+        x = self.s2(x)
+        x = self.sig(self.c3(x))
+        x = self.s4(x)
+
+        # 后半段：展平为一维特征向量，经三层全连接输出 10 个类别的原始得分（Logits）
+        x = self.flatten(x)
+        x = self.sig(self.f5(x))
+        x = self.sig(self.f6(x))
+        x = self.f7(x)
+        return x
+
+
+if __name__ == "__main__":
+    # 1. 自动检测可用计算设备：优先使用 NVIDIA GPU（cuda），否则回退到 CPU
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    # 2. 实例化模型并将所有参数张量移动到目标设备上
+    model = LeNet().to(device)
+
+    # 3. 使用 torchsummary 打印各层输出形状与参数账单（注意只传单样本维度 C, H, W，不含 Batch_size）
+    print(summary(model, input_size=(1, 28, 28)))
+```
+
+编写完 `model.py` 后，**不要急着去写几百行的 `train.py`**，一定要先单独运行一次 `model.py` 完成**结构健全性自检（Sanity Check）**。阅读末尾自检代码与输出结果时需把握三个要点：
+
+**1. `if __name__ == "__main__":` 的入口保护作用**
+
+- 当我们直接运行 `model.py` 时，Python 内置变量 `__name__` 的值为 `"__main__"`，下方的设备检测和 `summary` 打印会正常执行，方便立刻检查维度是否拼错；
+- 当后续在 `train.py` 中写 `from model import LeNet` 导入这个类时，`model.py` 中的 `__name__` 会变成模块名 `"model"`，从而**自动跳过下方的测试代码**，不会在正式训练开头多跑一遍无用的测试打印。
+
+**2. 核对 `summary(model, input_size=(1, 28, 28))` 的输出账单**
+
+`summary` 会自动在 `(1, 28, 28)` 前面补上一个虚拟批次维度，执行一次前向传播，并在终端输出如下结构明细表：
+
+```text
+----------------------------------------------------------------
+        Layer (type)               Output Shape         Param #
+================================================================
+            Conv2d-1            [-1, 6, 28, 28]             156
+           Sigmoid-2            [-1, 6, 28, 28]               0
+         AvgPool2d-3            [-1, 6, 14, 14]               0
+            Conv2d-4           [-1, 16, 10, 10]           2,416
+           Sigmoid-5           [-1, 16, 10, 10]               0
+         AvgPool2d-6             [-1, 16, 5, 5]               0
+           Flatten-7                  [-1, 400]               0
+            Linear-8                  [-1, 120]          48,120
+           Sigmoid-9                  [-1, 120]               0
+           Linear-10                   [-1, 84]          10,164
+          Sigmoid-11                   [-1, 84]               0
+           Linear-12                   [-1, 10]             850
+================================================================
+Total params: 61,706
+Trainable params: 61,706
+Non-trainable params: 0
+----------------------------------------------------------------
+```
+
+对照这张终端输出表，可以验证三件事：
+
+- **形状首位的 `-1` 表示动态批次维 `Batch_size`**：无论后续训练时一批喂入 32 张、64 张还是测试时喂入 1 张图片，该位置都会自动替换为实际的样本张数 `N`。
+- **共享的无参数激活层按实际调用顺序编号**：虽然 `__init__` 中只实例化了一个 `self.sig`，但它在 `forward` 中被调用了 4 次，`summary` 的钩子按前向执行次序依次记录为 `Sigmoid-2`、`Sigmoid-5`、`Sigmoid-9` 和 `Sigmoid-11`，参数量均为 `0`。
+- **总可训练参数 `61,706` 与手算完全吻合**：`156 + 2,416 + 48,120 + 10,164 + 850 = 61,706`，证明每一层的通道数、核尺寸、填充与展平衔接均准确无误。
+
+**3. 不依赖第三方库 `torchsummary` 的原生 PyTorch 自检写法**
+
+`torchsummary` 是需要额外安装的第三方辅助库（`pip install torchsummary`）。如果当前环境中尚未安装该库，也可以直接用纯 PyTorch 构造一个虚拟随机张量送入模型，同样能在两三行内完成形状与总参数量的双重自检：
+
+```python
+if __name__ == "__main__":
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = LeNet().to(device)
+
+    # 模拟一批 4 张单通道 28×28 灰度图，注意输入张量也要移到与模型相同的 device 上
+    dummy_x = torch.randn(4, 1, 28, 28).to(device)
+    out = model(dummy_x)
+
+    total_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    print("输出张量形状:", out.shape)        # 预期输出: torch.Size([4, 10])
+    print("可训练参数总量:", total_params)   # 预期输出: 61706
+```
+
+### 3.1.6 模型搭建阶段的常见报错与排查对照
+
+在亲手敲写 `model.py` 或调整输入图片尺寸时，最常遇到以下五类问题，可根据报错关键词快速定位原因：
+
+| 常见报错或异常现象 | 触发的根本原因 | 排查与修正方法 |
+| --- | --- | --- |
+| `AttributeError: cannot assign module before Module.__init__() call` | 在 `__init__` 中漏写了 `super().__init__()`，或拼错了 `__init__` 的双下划线 | 确保 `__init__(self)` 首行先调用 `super(LeNet, self).__init__()` |
+| `RuntimeError: mat1 and mat2 shapes cannot be multiplied (4x256 and 400x120)` | 卷积/池化算完展平后的真实元素个数与 `f5 = nn.Linear(in_features, 120)` 填写的 `in_features` 不一致（例如 `c1` 漏写了 `padding=2`，导致 `s4` 输出变为 `16×4×4 = 256` 而非 `400`） | 按第一章尺寸公式重新核对 `c1` 的 `padding=2`，或在 `flatten` 后临时打印 `x.shape` 确认实际展平长度 |
+| `RuntimeError: Given groups=1, weight of size [6, 1, 5, 5], expected input[4, 3, 28, 28] to have 1 channels, but got 3 channels instead` | 输入张量的通道数与 `c1` 设置的 `in_channels=1` 不匹配（例如送入了 RGB 三通道彩图，或把 `(N, 1, 28, 28)` 误排成了 `(N, 28, 28, 1)`） | 确认灰度图通道为 1、彩色图改为 `in_channels=3`，并严格保持 `(N, C, H, W)` 顺序 |
+| `RuntimeError: Input type (torch.FloatTensor) and weight type (torch.cuda.FloatTensor) should be the same` | 模型执行了 `.to("cuda")` 搬到了显卡上，而喂入的测试输入张量 `x` 仍留在 CPU 内存中（或用 `torchsummary` 时未匹配设备） | 确保输入张量同样执行 `x = x.to(device)`，使数据与模型权重位于同一设备 |
+| 代码不报错，但后续训练损失下降极慢、准确率卡在低位 | 在 `forward` 末尾多加了一层 `nn.Softmax(dim=1)`，同时训练脚本又使用了 `nn.CrossEntropyLoss()`，造成重复 Softmax 挤压梯度 | 保持 `forward` 末尾直接返回最后一层全连接 `self.f7(x)` 的原始得分（Logits） |
