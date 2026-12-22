@@ -254,3 +254,128 @@ if __name__ == "__main__":
 | `RuntimeError: Given groups=1, weight of size [6, 1, 5, 5], expected input[4, 3, 28, 28] to have 1 channels, but got 3 channels instead` | 输入张量的通道数与 `c1` 设置的 `in_channels=1` 不匹配（例如送入了 RGB 三通道彩图，或把 `(N, 1, 28, 28)` 误排成了 `(N, 28, 28, 1)`） | 确认灰度图通道为 1、彩色图改为 `in_channels=3`，并严格保持 `(N, C, H, W)` 顺序 |
 | `RuntimeError: Input type (torch.FloatTensor) and weight type (torch.cuda.FloatTensor) should be the same` | 模型执行了 `.to("cuda")` 搬到了显卡上，而喂入的测试输入张量 `x` 仍留在 CPU 内存中（或用 `torchsummary` 时未匹配设备） | 确保输入张量同样执行 `x = x.to(device)`，使数据与模型权重位于同一设备 |
 | 代码不报错，但后续训练损失下降极慢、准确率卡在低位 | 在 `forward` 末尾多加了一层 `nn.Softmax(dim=1)`，同时训练脚本又使用了 `nn.CrossEntropyLoss()`，造成重复 Softmax 挤压梯度 | 保持 `forward` 末尾直接返回最后一层全连接 `self.f7(x)` 的原始得分（Logits） |
+
+## 3.2 代码实战（二）从定义前向传播到创建模型
+
+上一节在 `__init__` 里写了 `self.c1 = nn.Conv2d(...)`。这一节第一次写出 `self.c1(x)`。两行代码只差一个调用动作，却回答了两个不同的问题：模型里有哪些层？一张图片进来以后，先经过哪一层？
+
+### 3.2.1 接在 `__init__` 后面的代码应该怎样缩进？
+
+下面从截图中的 `forward` 开始，接在 [LeNet/model.py](LeNet/model.py) 的 `self.f7 = nn.Linear(in_features=84, out_features=10)` 后面。这里只整理新增部分，沿用前面已经定义的层。
+
+```python
+    def forward(self, x):
+        x = self.sig(self.c1(x))
+        x = self.s2(x)
+        x = self.sig(self.c3(x))
+        x = self.s4(x)
+        x = self.flatten(x)
+        x = self.f5(x)
+        x = self.f6(x)
+        x = self.f7(x)
+        return x
+
+
+if __name__ == "__main__":
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = LeNet().to(device)
+```
+
+在 C++ 中，花括号能告诉我们某段代码属于哪个函数。读这段 Python 时，先看每行从哪里开始。
+
+| 代码位置 | 缩进 | 所属范围 |
+| --- | --- | --- |
+| `self.f7 = nn.Linear(...)` | 8 个空格 | `__init__` 的最后一条语句 |
+| `def forward(self, x):` | 4 个空格 | 与 `def __init__` 对齐，两个方法都属于 `LeNet` 类 |
+| `x = ...` 和 `return x` | 8 个空格 | `forward` 的方法体 |
+| `if __name__ == "__main__":` | 顶格 | 已经离开 `LeNet` 类，进入文件级代码 |
+| `device = ...` 和 `model = ...` | 4 个空格 | 属于上面的 `if` 语句块 |
+
+如果把 `def forward` 写得和 `self.f7 = ...` 一样深，Python 就会把它定义成 `__init__` 内部的局部函数。即使函数名拼写正确，模型也找不到自己应当执行的前向传播方法。
+
+### 3.2.2 `self` 和 `x` 分别代表谁？
+
+假设模型对象叫 `model`，一批图片叫 `images`。以后调用 `model(images)` 时，PyTorch 会通过 `nn.Module` 的调用机制进入 `forward(self, x)`。这里用这个调用说明参数的来源，截图最后一行还没有送入图片。
+
+- `self` 引用当前的 `model` 对象。类比 C++，`self.c1` 相当于通过 `this->c1` 访问当前对象保存的成员。
+- `x` 是这一次传入的数据。刚进入方法时，它引用 `images`。后面每完成一次运算，局部变量 `x` 就指向该步的输出。
+- `forward` 是 PyTorch 约定的方法名。`self` 是 Python 实例方法第一个形参的惯用名，`x` 可以换成 `images` 等其他合法名称。
+
+读第一行 `x = self.sig(self.c1(x))` 时，先看最内层的括号。把它拆开，就能看出中间结果去了哪里。
+
+```python
+z = self.c1(x)      # 先用 C1 的权重和偏置计算卷积结果
+x = self.sig(z)     # 再将每个位置的卷积结果送入 Sigmoid
+```
+
+例如某个位置的卷积结果为 0，这个位置经过 Sigmoid 后就是 0.5。接下来的 `self.s2(x)` 收到的是激活后的特征图。
+
+**为什么每行左边都可以写 `x`？** Python 会先计算右侧表达式，再把结果交给左侧的变量名。因此 `x = self.c1(x)` 可以把原先的单通道输入换成六通道特征图。重新给局部变量赋值不会把外面保存的原图改成六通道。若只写 `self.c1(x)` 却不接收结果，下一行的 `x` 仍指向原来的输入。
+
+### 3.2.3 跟踪两张图片经过每一行时的变化
+
+取一批两张 28 × 28 的灰度图，输入形状为 `(2, 1, 28, 28)`。下表按截图的执行顺序记录每次赋值后的 `x`。先沿第一维看样本数量，再看每张图内部的特征如何变化。
+
+| 右侧表达式 | 得到的形状 | 这一步发生了什么 |
+| --- | --- | --- |
+| `self.sig(self.c1(x))` | `(2, 6, 28, 28)` | 第一层卷积提取 6 张特征图，Sigmoid 保持形状 |
+| `self.s2(x)` | `(2, 6, 14, 14)` | 每个通道分别做平均池化 |
+| `self.sig(self.c3(x))` | `(2, 16, 10, 10)` | 第二层卷积综合 6 个输入通道，产生 16 个输出通道，再激活 |
+| `self.s4(x)` | `(2, 16, 5, 5)` | 每张特征图缩小到 5 × 5 |
+| `self.flatten(x)` | `(2, 400)` | 每张图独立展开，16 × 5 × 5 = 400 |
+| `self.f5(x)` | `(2, 120)` | 每个样本的 400 个特征映射为 120 个 |
+| `self.f6(x)` | `(2, 84)` | 每个样本保留 84 个输出特征 |
+| `self.f7(x)` | `(2, 10)` | 每个样本得到 10 个类别的原始分数 |
+
+`return x` 把最后的两行分数交给调用者。两张图合计有 800 个池化结果，但 `f5` 的 `in_features` 仍是 400，因为同一个全连接层分别处理每张图。第一维的 2 始终表示样本数。
+
+> **补充说明｜为什么这里的 Sigmoid 只调用两次？**
+>
+> 截图仅在 `c1`、`c3` 后调用 `self.sig`。3.1.5 的示例还在 `f5`、`f6` 后调用了它。两种写法的输出形状相同，参数量也都是 61,706，但计算过程不同。
+>
+> 以一个特征为例，第一层算出 `u = 2x + 1`，第二层算出 `v = 3u − 4`，代入后得到 `v = 6x − 1`。中间加入 Sigmoid 后则变成 `v = 3σ(2x + 1) − 4`，一般无法再合成一次仿射变换。截图中连续的三个 `Linear` 层同样可以在数学上合成一次仿射变换。前面两次卷积后的非线性仍然保留。若要复现第二章课件的激活配置，应在 `f5` 和 `f6` 后分别接一次 Sigmoid。
+
+### 3.2.4 为什么 `forward` 写在上面，却没有先运行？
+
+Python 执行到 `def forward(self, x):` 时，会定义这个方法。只有模型收到输入并被调用时，方法体里的卷积、池化等计算才会开始。直接运行这份文件时，先要看类定义结束后的入口判断。
+
+```python
+if __name__ == "__main__":
+```
+
+这里 `==` 和 C++ 中的相等比较含义相同。`__name__` 是 Python 为当前模块设置的名称，`"__main__"` 是一个字符串。
+
+| 文件如何被使用 | `__name__` 的值 | 是否执行下方两行 |
+| --- | --- | --- |
+| 直接运行 `python model.py` | `"__main__"` | 是，选择设备并创建模型 |
+| 在同目录其他文件中执行 `from model import LeNet` | `"model"` | 否，仍可使用导入的 `LeNet` 类 |
+
+可以把这个判断理解为“只有把当前文件当作主程序运行时，才执行下面的操作”。它是普通条件语句，与 C++ 中必须按照规定声明的 `main()` 函数写法不同。
+
+### 3.2.5 如何读懂设备选择和模型创建？
+
+```python
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+model = LeNet().to(device)
+```
+
+第一行最容易看反的是条件表达式。Python 把条件写在中间，格式为 `条件成立时的值 if 条件 else 条件不成立时的值`。用熟悉的 C++ 三目运算符来表示，选择字符串这一步就相当于 `cuda_available ? "cuda" : "cpu"`。
+
+拆成普通的 `if / else` 后，两行代码的执行顺序就清楚了。
+
+```python
+if torch.cuda.is_available():
+    device = torch.device("cuda")
+else:
+    device = torch.device("cpu")
+
+model = LeNet()
+model = model.to(device)
+```
+
+1. `torch.cuda.is_available()` 检查当前 PyTorch 环境能否使用 CUDA，返回布尔值。
+2. `torch.device(...)` 创建描述目标设备的对象。这时只选好了计算位置，还没有创建网络。
+3. `LeNet()` 创建实例，调用 `__init__`，建立卷积层和全连接层等组件。
+4. `.to(device)` 将模型注册的参数和缓冲区移到目标设备，并返回这个模型本身。之后输入张量也要放在与模型匹配的设备上。
+
+**运行到截图最后一行，模型已经创建，图片还没有进入网络。** 因此，若终端没有报错也没有打印内容，符合这段代码的行为。文件开头的 `from torchsummary import summary` 只是导入函数，执行到这里还没有调用它。
