@@ -6,13 +6,15 @@ import numpy as np
 import matplotlib.pyplot as plt
 from model import LeNet
 import torch.nn as nn
+import copy
+import time
 
 def train_val_data_process():
     train_data = FashionMNIST(
         root='./data',
         train=True,
         transform=transforms.Compose([
-            transforms.Resize(size=224),
+            transforms.Resize(size=28),
             transforms.ToTensor()
         ]),
         download=True
