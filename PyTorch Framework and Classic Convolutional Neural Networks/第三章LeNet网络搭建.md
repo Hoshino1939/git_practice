@@ -379,3 +379,126 @@ model = model.to(device)
 4. `.to(device)` 将模型注册的参数和缓冲区移到目标设备，并返回这个模型本身。之后输入张量也要放在与模型匹配的设备上。
 
 **运行到截图最后一行，模型已经创建，图片还没有进入网络。** 因此，若终端没有报错也没有打印内容，符合这段代码的行为。文件开头的 `from torchsummary import summary` 只是导入函数，执行到这里还没有调用它。
+
+## 3.3 代码实战（三）用 plot.py 查看一批 FashionMNIST 图片
+
+上一节用 `summary()` 检查网络时，输入由工具模拟生成。这次运行 [plot.py](LeNet/plot.py)，我们要看真实样本，先弄清楚一个问题：**一张鞋子的图片，怎么和它上方的英文名称对应起来？**
+
+脚本没有调用 `model(x)`。图上的名称来自数据集自带的正确标签，即使模型还没训练，也能显示。
+
+### 3.3.1 谁负责读图片，谁负责分批？
+
+```python
+from torchvision.datasets import FashionMNIST
+from torchvision import transforms
+import torch.utils.data as Data
+import numpy as np
+import matplotlib.pyplot as plt
+```
+
+`FashionMNIST` 负责按编号取出图片和标签，`transforms` 负责处理图片，`Data.DataLoader` 负责把样本组成一批。最后用 NumPy 处理数组，用 Matplotlib 画图。
+
+这里的 `as` 类似 C++ 给命名空间起别名。读 `Data.DataLoader` 时，把 `Data` 换回原名，就得到 `torch.utils.data.DataLoader`。如果写成 `import torch.utils as Data`，Python 就会去 `torch.utils` 下直接找 `DataLoader`，因此出现之前的 `AttributeError`。**别名可以自己取，但导入路径要写完整，使用时大小写也要一致。**
+
+### 3.3.2 取出一张图片时，Compose 做了什么？
+
+```python
+train_data = FashionMNIST(
+    root='./data',
+    train=True,
+    download=True,
+    transform=transforms.Compose([
+        transforms.Resize(size=224),
+        transforms.ToTensor()
+    ])
+)
+```
+
+- `root='./data'` 指向运行程序时工作目录下的 `data` 文件夹。从 `git_practice` 启动时，对应的就是 `git_practice/data`。
+- `train=True` 选择 60,000 张训练样本。这里的 `train` 用来选择数据集划分，执行这一行不会训练模型。
+- `download=True` 允许下载缺失的数据。已有完整数据时会复用本地文件。
+
+可以把 `train_data` 想成一个支持下标访问的容器。假设执行 `image, label = train_data[0]`，取出的就是第 0 张图片和它的数字标签。**取样时**才会按 `Compose` 列表的顺序处理这张图片。
+
+| 操作 | 图片的变化 |
+| --- | --- |
+| 读取原图 | 得到一张 28 × 28 的灰度图 |
+| `Resize(size=224)` | 将短边缩放到 224，保持宽高比。原图是正方形，所以得到 224 × 224 |
+| `ToTensor()` | 得到形状为 `[1, 224, 224]` 的张量，灰度值由 0 到 255 缩放到 0 到 1 |
+
+这里的 `1` 表示一个灰度通道。放大图片不会增加通道数，也不会改变标签。注意类名是大写 C 开头的 `Compose`。
+
+> **和 LeNet 输入尺寸的关系**：当前脚本用 224 × 224 做展示。上一节的 LeNet 按 28 × 28 设计，展平后应有 16 × 5 × 5 = 400 个特征。如果直接输入 224 × 224，经过两次卷积和池化后会得到 16 × 54 × 54 个特征，无法接入 `f5`。用这份数据训练当前模型时，可以省去 `Resize`，保留原图尺寸。
+
+### 3.3.3 DataLoader 怎样把 60,000 张图分批？
+
+```python
+train_loader = Data.DataLoader(
+    dataset=train_data,
+    batch_size=64,
+    shuffle=True,
+    num_workers=0
+)
+```
+
+`dataset` 指定从哪里取样，`batch_size` 指定每批取多少个样本。一次遍历有 937 个完整批次，最后剩下 32 张。默认保留最后一批，所以 `len(train_loader)` 是 **938**，而 `len(train_data)` 是 **60,000**。
+
+`shuffle=True` 会打乱样本的读取顺序。可以想象成把一组数组下标打乱，再按下标取出整对的图片和标签。因此每次看到的第一张图可能不同，图片和标签仍然一一对应。
+
+`num_workers=0` 表示由当前主进程加载数据，不额外启动加载子进程。这个参数与是否使用独显计算无关。
+
+### 3.3.4 为什么只画第一批？四维张量又是怎样变成二维图片的？
+
+```python
+for step, (b_x, b_y) in enumerate(train_loader):
+    if step > 0:
+        break
+
+    batch_x = b_x.squeeze().numpy()
+    batch_y = b_y.numpy()
+    class_label = train_data.classes
+    print(class_label)
+```
+
+`train_loader` 每次返回一对数据 `(图片批次, 标签批次)`。`enumerate` 在外面加上从 0 开始的批次编号，Python 再按照左边的括号把三个值分别赋给 `step`、`b_x` 和 `b_y`。这种写法叫作**解包**。
+
+| 循环过程 | 实际执行的操作 |
+| --- | --- |
+| `step == 0` | 取到第一批，把图片和标签转换后存入 `batch_x`、`batch_y` |
+| `step == 1` | 已取到第二批，刚进入循环体就执行 `break`，没有覆盖上一批保存的数组 |
+
+所以在循环结束后调试时，`b_x` 已经指向第二批，画图用的 `batch_x` 仍然保存第一批。如果只想取一批，也可以用 `b_x, b_y = next(iter(train_loader))` 直接取出，再执行相同的转换。
+
+| 表达式 | 形状 | 含义 |
+| --- | --- | --- |
+| `b_x` | `[64, 1, 224, 224]` | 批次大小、通道数、高、宽 |
+| `b_x.squeeze()` | `[64, 224, 224]` | 去掉长度为 1 的灰度通道维 |
+| `batch_x` | `(64, 224, 224)` | `.numpy()` 转成 NumPy 数组，形状保持不变 |
+| `batch_x[0, :, :]` | `(224, 224)` | 取第 0 张图片的所有行、所有列 |
+| `batch_y` | `(64,)` | 每张图片对应一个整数类别编号 |
+
+注意代码注释中的“移除第 1 维”。**无参数的 `squeeze()` 会移除所有长度为 1 的维度。** 这一批恰好只有下标为 1 的通道维满足条件。如果批次大小也变成 1，批次维就会一起消失。若只想去掉通道维，可以明确写成 `b_x.squeeze(1)`。
+
+### 3.3.5 如何把一张图片和它的类别名称画在一起？
+
+```python
+plt.figure(figsize=(12, 5))
+for ii in np.arange(len(batch_y)):
+    plt.subplot(4, 16, ii + 1)
+    plt.imshow(batch_x[ii, :, :], cmap=plt.cm.gray)
+    plt.title(class_label[batch_y[ii]], size=10)
+    plt.axis("off")
+    plt.subplots_adjust(wspace=0.05)
+plt.show()
+```
+
+`plt.figure` 创建宽 12 英寸、高 5 英寸的画布。`np.arange(len(batch_y))` 在这里生成 0 到 63 的整数，作用类似 C++ 中的 `for (int ii = 0; ii < 64; ++ii)`。
+
+以 `ii = 0` 为例，假设第一张图片的标签是 9。
+
+1. `plt.subplot(4, 16, 1)` 选中 4 行 16 列中的第一个位置。数组下标从 0 开始，子图位置从 1 开始，所以要加 1。
+2. `plt.imshow(batch_x[0, :, :], cmap=plt.cm.gray)` 取出第一张图片，用灰度显示。
+3. `batch_y[0]` 取出数字 9，再用 `class_label[9]` 查到 `Ankle boot`（短靴）。`plt.title` 把这个名称写在图片上方，字号为 10。
+4. `plt.axis("off")` 隐藏坐标轴，`wspace=0.05` 控制子图间的水平间距。循环结束后，`plt.show()` 显示整张图。
+
+这也解释了为什么 `print(class_label)` 只打印 10 个名称，画布上却有 64 张图。**`class_label` 是整个数据集共用的类别名称表，`batch_y` 才是这一批 64 张图各自的类别编号。** 同一个编号可以出现多次。
