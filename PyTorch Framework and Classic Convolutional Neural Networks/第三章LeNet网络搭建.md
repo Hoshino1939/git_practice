@@ -431,3 +431,188 @@ plt.show()
 4. `plt.axis("off")` 隐藏坐标轴，`wspace=0.05` 控制子图间的水平间距。循环结束后，`plt.show()` 显示整张图。
 
 这也解释了为什么 `print(class_label)` 只打印 10 个名称，画布上却有 64 张图。**`class_label` 是整个数据集共用的类别名称表，`batch_y` 才是这一批 64 张图各自的类别编号。** 同一个编号可以出现多次。
+
+## 3.4 训练数据划分与训练初始化
+
+[model_train.py](LeNet/model_train.py) 将训练准备拆成两个函数：`train_val_data_process()` 负责读取 FashionMNIST 样本并按比例切分为训练集加载器和验证集加载器；`train_model_process(...)` 负责配置计算设备、优化器、损失函数、最优参数副本以及训练过程的记录容器。当前文件编写至第 61 行的计时起点 `since = time.time()`，尚未进入按轮次迭代的训练与验证循环。
+
+![数据划分、优化器与交叉熵损失及最优参数深拷贝示意](picture/lenet5-train-init-pipeline.png)
+
+*图 3-2　数据划分加载与训练初始化准备。*
+
+### 3.4.1 新增模块与脚本职责
+
+```python
+import torch
+from torchvision.datasets import FashionMNIST
+from torchvision import transforms
+import torch.utils.data as Data
+import numpy as np
+import matplotlib.pyplot as plt
+from model import LeNet
+import torch.nn as nn
+import copy
+import time
+```
+
+与 [plot.py](LeNet/plot.py) 相比，这里新增了五项导入，分别对应训练阶段的新增工作。
+
+| 导入语句 | 在训练脚本中的作用 |
+| --- | --- |
+| `import torch` | 选择计算设备、调用 `torch.optim` 优化器，以及后续在训练与验证中控制梯度开关和保存参数 |
+| `from model import LeNet` | 从同目录的 [model.py](LeNet/model.py) 导入网络类定义，避免在训练脚本里重复书写网络结构 |
+| `import torch.nn as nn` | 提供 `nn.CrossEntropyLoss()` 等损失函数模块 |
+| `import copy` | 使用 `copy.deepcopy` 为模型参数字典建立独立副本，保留验证效果最好的一版权重 |
+| `import time` | 使用 `time.time()` 记录时间戳，统计训练耗费的秒数 |
+
+由于 [model.py](LeNet/model.py) 末尾的自检代码放在 `if __name__ == "__main__":` 之下（见 3.2.4），执行 `from model import LeNet` 时只会载入类定义，不会触发 `summary` 打印。
+
+### 3.4.2 输入尺寸还原与训练、验证集划分
+
+```python
+def train_val_data_process():
+    train_data = FashionMNIST(
+        root='./data',
+        train=True,
+        transform=transforms.Compose([
+            transforms.Resize(size=28),
+            transforms.ToTensor()
+        ]),
+        download=True
+    )
+
+    train_data, val_data = Data.random_split(
+        train_data,
+        [round(0.8 * len(train_data)), round(0.2 * len(train_data))]
+    )
+```
+
+第一段读取 `train=True` 对应的 60,000 张样本，并将预处理中的 `Resize(size=224)` 改回 `Resize(size=28)`。对照 3.3.2 末尾的尺寸说明：当前 `LeNet` 的第一层全连接 `f5` 固定接收 `5 × 5 × 16 = 400` 个输入特征；保持 `28 × 28` 输入时，两次卷积与两次池化后的特征图恰好是 `16 × 5 × 5`，能够与 `f5` 正常衔接。单张样本经 `ToTensor()` 转换后的形状为 `[1, 28, 28]`。
+
+第二段调用 `Data.random_split` 将这 60,000 张样本随机拆成两个互不重叠的子集，再分别赋给左边的 `train_data` 和 `val_data`。
+
+| 子集对象 | 长度计算 | 样本张数 | 用途 |
+| --- | --- | ---: | --- |
+| 划分前的 `train_data` | `len(train_data)` | 60,000 | FashionMNIST 提供的全部原始训练样本 |
+| 划分后的 `train_data` | `round(0.8 * 60000)` | 48,000 | 参与前向传播与反向传播，用于计算梯度并更新权重和偏置 |
+| `val_data` | `round(0.2 * 60000)` | 12,000 | 每轮训练结束后评估损失与准确率，检查模型在未参与更新的数据上是否过拟合 |
+
+这里把原始训练集拆出 20% 作为验证集，没有动用 `train=False` 的 10,000 张官方测试集，后者留给训练全部结束后的独立测试脚本使用。60,000 乘以 0.8 和 0.2 恰好都是整数，两项之和等于 60,000。若换用样本总数不能被 5 整除的数据集，两个 `round(...)` 的结果之和可能与总数相差 1，此时可以先算 `n_train = int(0.8 * len(dataset))`，再令验证集长度为 `len(dataset) - n_train`，确保长度之和严格等于原数据集大小。
+
+### 3.4.3 双数据加载器的批次数与多进程读取
+
+```python
+    train_dataloader = Data.DataLoader(
+        dataset=train_data,
+        batch_size=128,
+        shuffle=True,
+        num_workers=8
+    )
+
+    val_dataloader = Data.DataLoader(
+        dataset=val_data,
+        batch_size=128,
+        shuffle=True,
+        num_workers=8
+    )
+
+    return train_dataloader, val_dataloader
+```
+
+两个子集都按 `batch_size=128` 打包成批次加载器，并作为二元组 `(train_dataloader, val_dataloader)` 返回。按样本总数除以 128，可以算出完整遍历一轮（1 个 epoch）各自的批次数。
+
+| 加载器 | 样本总数 | 批次划分计算 | `len(dataloader)` | 单批图片形状 |
+| --- | ---: | --- | ---: | --- |
+| `train_dataloader` | 48,000 | `48,000 = 375 × 128`（恰好整除） | **375** | 全部 375 批均为 `[128, 1, 28, 28]` |
+| `val_dataloader` | 12,000 | `12,000 = 93 × 128 + 96` | **94** | 前 93 批为 `[128, 1, 28, 28]`，最后一批为 `[96, 1, 28, 28]` |
+
+验证集最后一批只有 96 张图片，不足 128 张。因此后续统计整轮验证集的平均损失和准确率时，应当按实际样本总数 `12,000`（或逐批累加 `b_x.size(0)`）求平均，不能直接把总批次数乘以 128 当作样本总数。验证阶段不更新参数，`val_dataloader` 中的 `shuffle=True` 只改变读取顺序，不会改变整轮验证集汇总出的总损失和总正确数。
+
+`num_workers=8` 表示启动 8 个数据加载子进程，在主进程计算当前批次时预先读取并转换后续批次。在 Windows 系统中实际调用启用了多进程 `num_workers > 0` 的加载器时，启动语句需要放在主脚本的 `if __name__ == "__main__":` 代码块内，防止子进程导入脚本时重复创建新的加载进程。
+
+### 3.4.4 优化器、交叉熵损失与设备迁移顺序
+
+```python
+def train_model_process(model, train_dataloader, val_dataloader, epochs):
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.001) #优化器
+
+
+    criterion = nn.CrossEntropyLoss() #损失函数
+
+    model = model.to(device)
+```
+
+函数接收四个参数：待训练的模型实例 `model`、上一函数返回的两个数据加载器，以及总训练轮数 `epochs`。进入函数后先选定计算设备，再配置参数更新规则和误差度量方式。
+
+**1. Adam 优化器与学习率**
+
+`model.parameters()` 取出 `LeNet` 中登记的全部 5 层共 61,706 个可训练参数（10 个权重与偏置张量），交给 `torch.optim.Adam`，基础学习率设为 `lr=0.001`。
+
+第一章 1.4 的普通梯度下降对所有参数统一使用 `w ← w − α · g`。`Adam`（Adaptive Moment Estimation，自适应矩估计）在此基础上，为每个参数分别维护两项历史滑动统计量：
+
+- **梯度的一阶矩**（带正负号的历史梯度指数滑动平均）：平滑相邻小批量之间的梯度方向波动；
+- **梯度平方的二阶矩**（历史梯度平方的指数滑动平均）：根据参数近期的梯度幅度自动调整有效步长——梯度长期较大的参数步长被适当缩小，梯度较小的参数（如经过多层 Sigmoid 后梯度较弱的前层权重）获得相对放大的有效步长。
+
+> **模型迁移与创建优化器的顺序**：当前代码先在第 47 行用 `model.parameters()` 创建 `optimizer`，再在第 52 行执行 `model = model.to(device)`。在 PyTorch 中，`model.to(device)` 会原地替换各 `Parameter` 对象内部的数据张量，而 `Adam` 在第一次执行 `optimizer.step()` 时才按参数所在设备创建内部动量缓冲区，因此这段代码在单卡环境下仍可运行。但更稳妥的写法是**先执行 `model = model.to(device)`，再创建 `optimizer`**，确保任何类型的优化器从创建之初就直接绑定目标设备上的参数。
+
+**2. 多分类交叉熵损失 `nn.CrossEntropyLoss()`**
+
+呼应 3.1.4，模型最后一层 `f7` 输出未归一化的原始得分（logits），形状为 `(N, 10)`；数据集提供的真实标签 `b_y` 是长度为 `N` 的一维整数张量，每个元素取值 `0` 到 `9`。`nn.CrossEntropyLoss()` 直接接收这两项输入。
+
+对单个样本，设它的真实类别编号为 y，模型算出的 10 个类别得分为 z<sub>0</sub>, z<sub>1</sub>, …, z<sub>9</sub>。交叉熵损失先按第二章 2.1.4 的 Softmax 算出模型分配给**真实类别 y** 的概率 p<sub>y</sub>，再取负自然对数：
+
+<p align="center">
+p<sub>y</sub> = e<sup>z<sub>y</sub></sup> / ∑<sub>j=0</sub><sup>9</sup> e<sup>z<sub>j</sub></sup>，　<strong>L = −ln(p<sub>y</sub>) = −z<sub>y</sub> + ln(∑<sub>j=0</sub><sup>9</sup> e<sup>z<sub>j</sub></sup>)</strong>
+</p>
+
+默认设置下，`criterion(output, b_y)` 返回当前批次 `N` 个样本损失的算术平均值：
+
+<p align="center">
+<strong>J = (1 / N) × ∑<sub>i=1</sub><sup>N</sup> L<sub>i</sub></strong>
+</p>
+
+沿用第二章 2.1.4 的三分类得分 `[3, 1, 0]`（对应 Softmax 概率约为 `0.8438`、`0.1142`、`0.0420`，指数和为 `23.8038`）核对不同真实标签下的单样本损失：
+
+| 真实类别编号 y | 模型给真实类别的得分 z<sub>y</sub> | 真实类别的预测概率 p<sub>y</sub> | 单样本交叉熵损失 L = −ln(p<sub>y</sub>) |
+| ---: | ---: | ---: | ---: |
+| 0 | 3 | 0.8438 | `−ln(0.8438) ≈ 0.1698` |
+| 1 | 1 | 0.1142 | `−ln(0.1142) ≈ 2.1698` |
+| 2 | 0 | 0.0420 | `−ln(0.0420) ≈ 3.1698` |
+
+对真实类别的预测概率越接近 1，损失 `−ln(p_y)` 越接近 0；预测概率越接近 0，对数负值急剧增大，产生更大的梯度推动参数修正。
+
+### 3.4.5 最优参数深拷贝、记录列表与计时起点
+
+```python
+    best_model_wts = copy.deepcopy(model.state_dict())
+
+    best_acc = 0.0
+
+    train_loss_list = []
+    val_loss_list = []
+    val_acc_list = []
+    since = time.time()
+```
+
+进入多轮循环前，这几行先准备好保存最优模型和训练历史所需的变量。
+
+**1. 为什么用 `copy.deepcopy(model.state_dict())` 备份参数？**
+
+`model.state_dict()` 返回一个字典，记录当前模型全部 10 个参数张量的名称与数据（`c1`、`c3`、`f5`、`f6`、`f7` 各自的 `weight` 和 `bias`）。字典中的张量与模型当前使用的参数共享底层存储：
+
+- 若直接写 `best_model_wts = model.state_dict()`，后续训练每执行一次参数更新，`best_model_wts` 里的数值也会跟着变成最新一轮的参数，无法保留中途出现过的最优权重；
+- `copy.deepcopy(...)` 会把整个字典连同内部所有张量的数值完整复制出一份独立副本。配合初始值 `best_acc = 0.0`，后续每当某一轮的验证集准确率高于 `best_acc` 时，就更新 `best_acc` 并重新深拷贝当时的 `model.state_dict()`，从而防止训练后期可能出现的过拟合覆盖中期的最优参数。
+
+**2. 历史指标列表与起始时间**
+
+| 变量名 | 初始值 | 用途 |
+| --- | --- | --- |
+| `best_acc` | `0.0` | 记录截至当前轮次出现过的最高验证集准确率 |
+| `train_loss_list` | `[]` | 按轮次顺序保存每一轮的平均训练损失 |
+| `val_loss_list` | `[]` | 按轮次顺序保存每一轮的平均验证损失 |
+| `val_acc_list` | `[]` | 按轮次顺序保存每一轮的验证集准确率（若后续还需对比训练集准确率曲线，可再补充 `train_acc_list = []`） |
+| `since` | `time.time()` | 记录训练开始时刻的秒级时间戳，后续用 `time.time() - since` 计算累计耗时 |
+
+当前 [model_train.py](LeNet/model_train.py) 编写至此处。后续在 `since = time.time()` 下方继续编写 `for epoch in range(epochs):` 循环，即可依次串起每轮的训练集前向计算、损失求导与参数更新，以及验证集准确率统计和最优权重保存。
