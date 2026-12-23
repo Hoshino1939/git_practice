@@ -59,3 +59,50 @@ def train_model_process(model, train_dataloader, val_dataloader, epochs):
     val_loss_list = []
     val_acc_list = []
     since = time.time()
+
+
+    for epoch in range(num_epochs):
+        print("Epoch {}/{}".format(epoch, num_epochs - 1))
+        print("-" * 10)
+
+    #初始化参数
+    #训练集损失函数
+    train_loss = 0.0
+    #训练集正确率
+    train_corrects = 0
+    #验证集损失函数
+    val_loss = 0.0
+    #验证集正确率
+    val_corrects = 0
+    #训练集样本数量
+    train_num = 0
+    #验证集样本数量
+    val_num = 0
+
+    #对每个mini-batch进行训练和计算
+    for step, (b_x, b_y) in enumerate(train_dataloader):
+        #将特征值放入训练设备中
+        b_x = b_x.to(device)
+        #将标签值放入训练设备中
+        b_y = b_y.to(device)
+        #设置模型为训练模式
+        model.train()
+        #前向传播过程，输为一个batch，输出为一个batch中对应的预测
+        outputs = model(b_x)
+        #查找你每行中最大值的索引，返回一个一维张量，里面存放的是每行最大值的索引
+        pre_lab = torch.argmax(outputs, dim=1)
+        #计算一个batch的损失函数
+        loss = criterion(outputs, b_y)
+
+        #将梯度初始化为0
+        optimizer.zero_grad()
+        #反向传播
+        loss.backward()
+        #更新参数
+        optimizer.step()
+        #对损失函数累加
+        train_loss += loss.item() * b_x.size(0)
+        #如果预测正确，对正确率进行累加
+        train_corrects += torch.sum(pre_lab == b_y.data)
+        #计算训练集样本数量
+        train_num += b_x.size(0)
