@@ -191,5 +191,5 @@ if __name__ == "__main__":
     #将模型实例化
     Lenet = LeNet()
     train_dataloader, val_dataloader = train_val_data_process()
-    train_process = train_model_process(Lenet, train_dataloader, val_dataloader, epochs=20)
+    train_process = train_model_process(Lenet, train_dataloader, val_dataloader, epochs=100)
     matplot_acc_loss(train_process)
