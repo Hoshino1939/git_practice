@@ -1,6 +1,6 @@
-# 第三章 LeNet-5 网络搭建与数据可视化
+# 第三章 LeNet-5 网络搭建、训练与结果分析
 
-本章记录 LeNet 的网络结构、前向传播过程和 FashionMNIST 样本的读取方式。模型以 28 × 28 的灰度图为输入，每张图得到 10 个类别得分。目前已核对各层输出形状和参数量，并查看了一批带标签的真实样本。
+本章记录 LeNet 的网络结构、前向传播过程和 FashionMNIST 样本的读取方式。模型以 28 × 28 的灰度图为输入，每张图得到 10 个类别得分。在核对各层输出形状和参数量后，使用 FashionMNIST 完成了 20 轮训练与验证，并记录了本机的数据加载优化。
 
 ## 3.1 LeNet 的网络结构与参数
 
@@ -434,7 +434,7 @@ plt.show()
 
 ## 3.4 训练数据划分与训练初始化
 
-[model_train.py](LeNet/model_train.py) 将训练准备拆成两个函数：`train_val_data_process()` 负责读取 FashionMNIST 样本并按比例切分为训练集加载器和验证集加载器；`train_model_process(...)` 负责配置计算设备、优化器、损失函数、最优参数副本以及训练过程的记录容器。当前文件编写至第 61 行的计时起点 `since = time.time()`，尚未进入按轮次迭代的训练与验证循环。
+[model_train.py](LeNet/model_train.py) 将训练准备拆成两个函数：`train_val_data_process()` 负责读取 FashionMNIST 样本并按比例切分为训练集加载器和验证集加载器；`train_model_process(...)` 负责配置计算设备、优化器、损失函数、最优参数副本以及训练过程的记录容器。3.4.1 至 3.4.3 和图 3-2 保留最初逐图转换与多进程加载的写法，便于与 3.8 的实际运行版本对照。
 
 ![数据划分、优化器与交叉熵损失及最优参数深拷贝示意](picture/lenet5-train-init-pipeline.png)
 
@@ -536,12 +536,12 @@ def train_val_data_process():
 def train_model_process(model, train_dataloader, val_dataloader, epochs):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+    print("训练设备", torch.cuda.get_device_name(device) if device.type == "cuda" else "CPU")
+    model = model.to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=0.001) #优化器
 
 
     criterion = nn.CrossEntropyLoss() #损失函数
-
-    model = model.to(device)
 ```
 
 函数接收四个参数：待训练的模型实例 `model`、上一函数返回的两个数据加载器，以及总训练轮数 `epochs`。进入函数后先选定计算设备，再配置参数更新规则和误差度量方式。
@@ -555,7 +555,7 @@ def train_model_process(model, train_dataloader, val_dataloader, epochs):
 - **梯度的一阶矩**（带正负号的历史梯度指数滑动平均）：平滑相邻小批量之间的梯度方向波动；
 - **梯度平方的二阶矩**（历史梯度平方的指数滑动平均）：根据参数近期的梯度幅度自动调整有效步长——梯度长期较大的参数步长被适当缩小，梯度较小的参数（如经过多层 Sigmoid 后梯度较弱的前层权重）获得相对放大的有效步长。
 
-> **模型迁移与创建优化器的顺序**：当前代码先在第 47 行用 `model.parameters()` 创建 `optimizer`，再在第 52 行执行 `model = model.to(device)`。在 PyTorch 中，`model.to(device)` 会原地替换各 `Parameter` 对象内部的数据张量，而 `Adam` 在第一次执行 `optimizer.step()` 时才按参数所在设备创建内部动量缓冲区，因此这段代码在单卡环境下仍可运行。但更稳妥的写法是**先执行 `model = model.to(device)`，再创建 `optimizer`**，确保任何类型的优化器从创建之初就直接绑定目标设备上的参数。
+> **设备迁移顺序**　先把模型移到目标设备，再把模型参数交给 Adam，使优化器引用实际参与训练的参数。
 
 **2. 多分类交叉熵损失 `nn.CrossEntropyLoss()`**
 
@@ -588,11 +588,12 @@ p<sub>y</sub> = e<sup>z<sub>y</sub></sup> / ∑<sub>j=0</sub><sup>9</sup> e<sup>
 ```python
     best_model_wts = copy.deepcopy(model.state_dict())
 
-    best_acc = 0.0
+    best_acc = -1.0
 
-    train_loss_list = []
-    val_loss_list = []
-    val_acc_list = []
+    train_loss_all = []
+    train_acc_all = []
+    val_loss_all = []
+    val_acc_all = []
     since = time.time()
 ```
 
@@ -603,16 +604,328 @@ p<sub>y</sub> = e<sup>z<sub>y</sub></sup> / ∑<sub>j=0</sub><sup>9</sup> e<sup>
 `model.state_dict()` 返回一个字典，记录当前模型全部 10 个参数张量的名称与数据（`c1`、`c3`、`f5`、`f6`、`f7` 各自的 `weight` 和 `bias`）。字典中的张量与模型当前使用的参数共享底层存储：
 
 - 若直接写 `best_model_wts = model.state_dict()`，后续训练每执行一次参数更新，`best_model_wts` 里的数值也会跟着变成最新一轮的参数，无法保留中途出现过的最优权重；
-- `copy.deepcopy(...)` 会把整个字典连同内部所有张量的数值完整复制出一份独立副本。配合初始值 `best_acc = 0.0`，后续每当某一轮的验证集准确率高于 `best_acc` 时，就更新 `best_acc` 并重新深拷贝当时的 `model.state_dict()`，从而防止训练后期可能出现的过拟合覆盖中期的最优参数。
+- `copy.deepcopy(...)` 会把整个字典连同内部所有张量的数值完整复制出一份独立副本。配合初始值 `best_acc = -1.0`，后续每当某一轮的验证集准确率高于 `best_acc` 时，就更新 `best_acc` 并重新深拷贝当时的 `model.state_dict()`，从而防止训练后期可能出现的过拟合覆盖中期的最优参数。
 
 **2. 历史指标列表与起始时间**
 
 | 变量名 | 初始值 | 用途 |
 | --- | --- | --- |
-| `best_acc` | `0.0` | 记录截至当前轮次出现过的最高验证集准确率 |
-| `train_loss_list` | `[]` | 按轮次顺序保存每一轮的平均训练损失 |
-| `val_loss_list` | `[]` | 按轮次顺序保存每一轮的平均验证损失 |
-| `val_acc_list` | `[]` | 按轮次顺序保存每一轮的验证集准确率（若后续还需对比训练集准确率曲线，可再补充 `train_acc_list = []`） |
+| `best_acc` | `-1.0` | 记录截至当前轮次出现过的最高验证集准确率 |
+| `train_loss_all` | `[]` | 按轮次顺序保存每一轮的平均训练损失 |
+| `train_acc_all` | `[]` | 按轮次保存训练准确率 |
+| `val_loss_all` | `[]` | 按轮次顺序保存每一轮的平均验证损失 |
+| `val_acc_all` | `[]` | 按轮次顺序保存每一轮的验证集准确率 |
 | `since` | `time.time()` | 记录训练开始时刻的秒级时间戳，后续用 `time.time() - since` 计算累计耗时 |
 
-当前 [model_train.py](LeNet/model_train.py) 编写至此处。后续在 `since = time.time()` 下方继续编写 `for epoch in range(epochs):` 循环，即可依次串起每轮的训练集前向计算、损失求导与参数更新，以及验证集准确率统计和最优权重保存。
+## 3.5 从一个批次到一轮训练
+
+### 3.5.1 入口、轮次和缩进
+
+直接运行 [model_train.py](LeNet/model_train.py) 时，程序从文件末尾的入口调用前面定义的函数。下面的代码均取自练习仓库 `ba73fe3`，分段展示时省略部分注释和打印语句。
+
+```python
+if __name__ == "__main__":
+    Lenet = LeNet()
+    train_dataloader, val_dataloader = train_val_data_process()
+    train_process = train_model_process(Lenet, train_dataloader, val_dataloader, epochs=20)
+    matplot_acc_loss(train_process)
+```
+
+`epochs=20` 把整数 20 传给函数形参 `epochs`。`range(epochs)` 依次产生 0 到 19，`epoch` 每次取其中一个值。因此看到 `Epoch 0/19` 时，正在进行第 1 轮，共 20 轮。
+
+> **补充问题　为什么会出现 `NameError: name 'num_epochs' is not defined`？** 最初函数接收的是 `epochs`，循环却去读取 `num_epochs`。Python 按名称查找变量。循环范围、进度打印和后面生成表格的轮次列都需要使用同一个形参。
+
+下面截取外层循环开头。每轮重新初始化六个统计量，模型、优化器和历史列表则在循环外创建。
+
+```python
+for epoch in range(epochs):
+    epoch_start = time.perf_counter()
+    print("Epoch {}/{}".format(epoch, epochs - 1))
+    print("-" * 10)
+
+    #初始化参数
+    #训练集损失函数
+    train_loss = 0.0
+    #训练集正确率
+    train_corrects = 0
+    #验证集损失函数
+    val_loss = 0.0
+    #验证集正确率
+    val_corrects = 0
+    #训练集样本数量
+    train_num = 0
+    #验证集样本数量
+    val_num = 0
+```
+
+`epoch` 表示完整遍历一次训练集，`step` 是当前加载器里的批次序号。训练集每轮有 375 批，验证集有 94 批。按照本次每个训练批次更新一次的写法，20 轮共执行 20 × 375 = **7,500 次参数更新**。
+
+```text
+train_model_process
+├─ 开始前建立优化器、最优权重副本和四个历史列表
+├─ 每轮执行一次
+│  ├─ 将本轮的损失总和、正确数、样本数清零
+│  ├─ 遍历 375 个训练批次，逐批更新参数
+│  ├─ 遍历 94 个验证批次，只统计结果
+│  ├─ 给四个历史列表各追加一个数
+│  └─ 比较验证准确率，必要时复制当前权重
+└─ 所有轮次结束后加载最优权重、保存文件并返回表格
+```
+
+最初缩进时，只有打印语句留在 `for epoch` 里面。即使屏幕上打印了 20 个轮次，后面的训练集仍只会遍历一次。另一个容易错的位置是 `append`。如果放进验证批次循环，每轮就会追加 94 个值，无法与只有 20 个元素的轮次列一一对应。
+
+### 3.5.2 从图片得到预测类别
+
+```python
+model.train()
+for step, (b_x, b_y) in enumerate(train_dataloader):
+    b_x = b_x.to(device)
+    b_y = b_y.to(device)
+    outputs = model(b_x)
+    pre_lab = torch.argmax(outputs, dim=1)
+    loss = criterion(outputs, b_y)
+```
+
+完整批次中，`b_x` 的形状为 `[128, 1, 28, 28]`，`b_y` 的形状为 `[128]`。两者分别是图片和真实类别编号，经过 `.to(device)` 后与模型位于同一设备。前向传播得到 `[128, 10]` 的 `outputs`，每行对应一张图，每列对应一个类别。
+
+沿用 3.4.4 的三分类例子，把实际的 10 列缩减为 3 列，观察 `dim=1` 沿哪个方向查找最大值。
+
+| 样本 | 类别 0 得分 | 类别 1 得分 | 类别 2 得分 | 最大值所在列 | 真实标签 | 是否正确 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| A | 3 | 1 | 0 | 0 | 0 | 是 |
+| B | 0 | 2 | 1 | 1 | 2 | 否 |
+| C | −1 | 0 | 4 | 2 | 2 | 是 |
+
+`torch.argmax(outputs, dim=1)` 沿每一行找出得分最高的列，得到 `[0, 1, 2]`。与标签 `[0, 2, 2]` 逐项比较得到 `[True, False, True]`，求和为 2，批次准确率为 2/3 ≈ 66.67%。
+
+同一份输出有两种用途。统计准确率时只需知道哪一列最大，Softmax 保留得分的大小顺序，可以直接取最大值下标。计算交叉熵时要保留全部得分，才能衡量模型给真实类别分配了多少概率。因此传给 `criterion` 的是 `outputs` 和 `b_y`。
+
+### 3.5.3 梯度清零、反向传播和更新参数
+
+```python
+optimizer.zero_grad()
+loss.backward()
+optimizer.step()
+train_loss += loss.detach() * b_x.size(0)
+train_corrects += torch.sum(pre_lab == b_y)
+train_num += b_x.size(0)
+```
+
+第一章的梯度下降把求导和修改参数写在同一个更新公式里。实际训练时可以分别观察这三步。
+
+| 语句 | 执行后的变化 |
+| --- | --- |
+| `optimizer.zero_grad()` | 清除上一个批次保留的参数梯度，权重和 Adam 的历史统计量仍保留 |
+| `loss.backward()` | 从当前批次的平均损失沿计算图反向求导，把梯度累积到相应参数的 `.grad` 中 |
+| `optimizer.step()` | Adam 根据本批梯度、历史统计量和学习率更新参数，下一个批次使用更新后的权重 |
+
+例如某个权重上批留下梯度 0.3，本批求出的梯度为 −0.1。如果没有清空，反向传播后会累积成 0.2，连方向都与本批梯度相反。本例每批更新一次，因此每次求导前先清空梯度。
+
+> **Remark**　代码在 `step()` 后统计正确数，但 `pre_lab` 是在更新之前算出的。更新权重不会自动重算已经得到的预测。这一点也解释了第一轮的训练准确率为什么明显低于验证准确率。
+
+## 3.6 验证、指标汇总与最优模型
+
+### 3.6.1 验证阶段仍然需要前向传播
+
+```python
+model.eval()
+for step, (b_x, b_y) in enumerate(val_dataloader):
+    b_x = b_x.to(device)
+    b_y = b_y.to(device)
+    with torch.no_grad():
+        outputs = model(b_x)
+        loss = criterion(outputs, b_y)
+    pre_lab = torch.argmax(outputs, dim=1)
+
+    val_loss += loss.detach() * b_x.size(0)
+    val_corrects += torch.sum(pre_lab == b_y)
+    val_num += b_x.size(0)
+```
+
+`model.eval()` 将网络切换到评估模式，影响 Dropout、BatchNorm 等层的行为。本章 LeNet 没有这两类层。`torch.no_grad()` 关闭作用范围内的梯度记录，减少存储计算图的开销。验证阶段也没有执行 `backward()` 或 `step()`，所以全部验证批次使用同一组参数。
+
+初稿曾漏写验证循环中的 `loss = criterion(outputs, b_y)`。Python 的循环不会建立独立的变量作用域，训练结束后 `loss` 仍保存着最后一个训练批次的值。漏算时程序可能照常输出数字，却会把这一批训练损失重复累计到整个验证集。每次得到验证输出后都要用本批真实标签重新计算损失。
+
+### 3.6.2 为什么要乘以 b_x.size(0)
+
+默认交叉熵给出当前批次的平均损失。设第 k 批有 nₖ 张图，平均损失为 Lₖ，那么这一批的损失总和为 nₖLₖ。整轮平均损失为 **Σ(nₖLₖ) / Σnₖ**，整轮准确率为 **预测正确总数 / 实际样本总数**。
+
+用验证集最后两批的实际大小举例。表中的损失与正确数为演算设定。
+
+| 批次 | 样本数 | 平均损失 | 损失总和 | 正确数 |
+| --- | ---: | ---: | ---: | ---: |
+| 第 93 批 | 128 | 0.25 | 32 | 112 |
+| 第 94 批 | 96 | 0.50 | 48 | 72 |
+| 合计 | 224 | — | 80 | 184 |
+
+若直接平均两个批次，得到 (0.25 + 0.50) / 2 = 0.375，较小的一批所占权重过大。按图片统计得到 80 / 224 ≈ **0.3571**，准确率为 184 / 224 ≈ **82.14%**。整轮验证按同样的方法累计 94 批，分母为 12,000。
+
+```python
+train_loss_all.append(train_loss.item() / train_num)
+train_acc_all.append(train_corrects.double().item() / train_num)
+val_loss_all.append(val_loss.item() / val_num)
+val_acc_all.append(val_corrects.double().item() / val_num)
+```
+
+`loss.detach()` 让统计用的张量脱离计算图，同时保留在原设备上。每轮结束才用 `.item()` 取出 Python 数值。这样既不会让历史列表保留整轮的计算图，也减少了逐批等待 GPU 返回损失值的次数。
+
+### 3.6.3 保存哪一轮的模型
+
+```python
+if val_acc_all[-1] > best_acc:
+    best_acc = val_acc_all[-1]
+    best_model_wts = copy.deepcopy(model.state_dict())
+```
+
+`val_acc_all[-1]` 取出刚追加的验证准确率。假如连续三轮分别得到 85%、87%、86%，第二轮会刷新纪录，第三轮仍保留第二轮的副本。条件使用严格大于号，如果后来再得到 87%，仍保留先达到该准确率的那一轮。
+
+```python
+model.load_state_dict(best_model_wts)
+torch.save(model.state_dict(), Path(__file__).with_name("best_model.pth"))
+```
+
+循环内更新的是内存里的独立副本。全部训练结束后，先用 `load_state_dict` 恢复最佳参数，再写入与脚本同目录的 `best_model.pth`。该文件保存模型状态字典，四条历史曲线和 Adam 的内部状态没有写入其中。再次运行到保存语句时会覆盖同名文件。
+
+## 3.7 训练记录与曲线分析
+
+### 3.7.1 从四个列表生成一张表
+
+```python
+train_process = pd.DataFrame(data={"epoch": range(epochs),
+                                    "train_loss_all": train_loss_all,
+                                    "val_loss_all": val_loss_all,
+                                    "train_acc_all": train_acc_all,
+                                    "val_acc_all": val_acc_all})
+
+return train_process
+```
+
+`import pandas as pd` 将 pandas 模块简写为 `pd`。`pd.DataFrame` 按字典的键建立列，按各列表的相同位置组成行。训练 20 轮后，表中有 20 行、5 列。例如第 1 行记录 `epoch=0` 和第 1 轮的四个指标。`return train_process` 把整张表交回入口，再传给绘图函数。
+
+```python
+def matplot_acc_loss(train_process):
+    plt.figure(figsize=(12, 4))
+    plt.subplot(1, 2, 1)
+    plt.plot(train_process["epoch"], train_process.train_loss_all, 'ro-', label='train_loss')
+    plt.plot(train_process["epoch"], train_process.val_loss_all, 'bs-', label='val_loss')
+    plt.legend()
+    plt.xlabel('epoch')
+    plt.ylabel('loss')
+
+    plt.figure(figsize=(12, 4))
+    plt.subplot(1, 2, 1)
+    plt.plot(train_process["epoch"], train_process.train_acc_all, 'ro-', label='train_acc')
+    plt.plot(train_process["epoch"], train_process.val_acc_all, 'bs-', label='val_acc')
+    plt.legend()
+    plt.xlabel('epoch')
+    plt.ylabel('acc')
+    plt.legend()
+    plt.show()
+```
+
+`train_process["epoch"]` 作为横坐标。`'ro-'` 表示红色圆点和实线，`'bs-'` 表示蓝色方块和实线。两次 `plt.figure` 新建了两个独立窗口，两次 `subplot(1, 2, 1)` 都选择各自窗口中一行两列的第一个位置。运行时，损失曲线和准确率曲线分别显示在两个窗口中。
+
+### 3.7.2 FashionMNIST 训练 20 轮的结果
+
+![训练集与验证集的交叉熵损失曲线](picture/lenet-20-loss.png)
+
+*图 3-3（a）　20 轮训练与验证的平均交叉熵损失。*
+
+![训练集与验证集的分类准确率曲线](picture/lenet-20-accuracy.png)
+
+*图 3-3（b）　20 轮训练与验证的分类准确率。*
+
+两图的横轴均为轮次编号 0～19。红色圆点表示训练集，蓝色方块表示验证集。
+
+下表按图中点位估读，保留近似值。原始逐轮数值应以对应运行的终端输出或 DataFrame 为准。
+
+| 实际轮次（横轴） | 训练损失 | 验证损失 | 训练准确率 | 验证准确率 |
+| --- | ---: | ---: | ---: | ---: |
+| 第 1 轮（0） | 1.19 | 0.74 | 56% | 72% |
+| 第 5 轮（4） | 0.54 | 0.53 | 80% | 80% |
+| 第 10 轮（9） | 0.44 | 0.45 | 84% | 84% |
+| 第 20 轮（19） | 0.36 | 0.36 | 87% | 87% |
+
+前几轮训练损失下降最快，随后两组损失缓慢下降。后半程蓝线有局部波动，但没有出现训练损失持续下降、验证损失却持续上升的趋势。这 20 轮内没有明显的过拟合迹象，仅凭曲线还不能断定继续训练已无收益。
+
+验证准确率约为 87%，按 12,000 张图折算，大约有 12,000 × 0.87 = 10,440 张分类正确。验证集参与了最优权重的选择，独立测试集的 10,000 张图片仍需另行评估。
+
+### 3.7.3 为什么第一轮训练准确率只有约 56%，验证准确率却有约 72%
+
+第一个训练批次使用随机初始化的参数。完成该批预测和损失计算后，优化器才进行第一次更新。第 375 批使用的是已经更新 374 次的参数。把 375 批的正确数相加，前期预测较差的样本也计入了训练准确率。
+
+```text
+第 1 批预测 → 更新 1 次 → 第 2 批预测 → … → 第 375 批预测 → 更新第 375 次
+└─────────────── 训练准确率统计了整个学习过程 ───────────────┘
+                                                           ↓
+                                             固定这组参数，验证 94 批
+```
+
+因此两条曲线在同一个横坐标上的点，使用参数的时刻并不相同。若要单独比较同一组参数在两个数据集上的表现，可以在轮末固定权重，用评估模式分别重新遍历训练集和验证集。图 3-3 使用的是训练过程中累计的指标。
+
+## 3.8 本机训练速度优化
+
+### 3.8.1 为什么已经使用独显，训练仍然很慢
+
+本机是 i9-13900H、32 GB 内存和 RTX 4060 Laptop GPU。排查时，训练进程出现在 NVIDIA 计算进程列表中，某次采样的 GPU 利用率却为 0%。同时观察到 Windows 数据加载子进程陆续启动，已启动的部分进程各占约 600 MB 内存。单次利用率只能说明采样瞬间的忙闲情况。
+
+`num_workers` 控制数据加载子进程的数量。`model.to(device)` 和批次张量的 `.to(device)` 决定网络与输入放在哪个设备上。因此设为 `num_workers=0` 后，主进程可以直接取数据，卷积和反向传播仍可在 RTX 4060 上执行。
+
+### 3.8.2 把重复的图片转换移到循环外
+
+```python
+def train_val_data_process():
+    raw = FashionMNIST(root='./data', train=True, download=True)
+    images = raw.data.unsqueeze(1).float().div_(255)
+    train_data = Data.TensorDataset(images, raw.targets)
+
+    train_data, val_data = Data.random_split(
+        train_data,
+        [round(0.8 * len(train_data)), round(0.2 * len(train_data))]
+    )
+
+    train_dataloader = Data.DataLoader(
+        dataset=train_data,
+        batch_size=128,
+        shuffle=True,
+        num_workers=0
+    )
+
+    val_dataloader = Data.DataLoader(
+        dataset=val_data,
+        batch_size=128,
+        shuffle=False,
+        num_workers=0
+    )
+
+    return train_dataloader, val_dataloader
+```
+
+FashionMNIST 原始灰度图已经是 28 × 28。这里直接读取 `raw.data`，按三个步骤得到与本章输入约定一致的张量。
+
+| 运算 | 形状或数值变化 |
+| --- | --- |
+| `raw.data` | 60,000 张灰度图，形状为 `[60000, 28, 28]` |
+| `unsqueeze(1)` | 在维度 1 插入通道轴，得到 `[60000, 1, 28, 28]` |
+| `float().div_(255)` | 转为单精度浮点数并原地除以 255，像素值由 0～255 映射到 0～1 |
+
+浮点图片占用 60,000 × 28 × 28 × 4 = 188,160,000 字节，约 179.4 MiB。这里计算的是图片张量本身。`TensorDataset` 把第 i 张图片和第 i 个标签配对。随机划分只在训练开始前执行一次，后续训练集每轮重新打乱，验证集顺序固定。
+
+这套做法适用于本次固定的预处理。今后如果使用每轮随机裁剪或翻转，提前只生成一次会固定随机结果，需要保留按次执行的增强步骤。
+
+### 3.8.3 两轮对照实测
+
+对照使用同一台电脑和相同随机种子 47，每批 128 张，Adam 学习率为 0.001。两版均使用主进程加载，先运行逐图处理版，再运行优化版。
+
+| 对照项 | 逐图处理版 | 优化版 |
+| --- | --- | --- |
+| 图片处理 | 读取时逐张转换 | 训练前统一转换 |
+| 模型模式 | 每批设置 | 每个阶段设置一次 |
+| 损失值传回 CPU | 每批一次 | 训练和验证各一次，每轮合计两次 |
+| 验证顺序 | 随机 | 固定 |
+| 两轮训练与验证合计 | 约 10 秒 | 约 2 秒 |
+| 第 1 轮训练 / 验证准确率 | 56.82% / 73.42% | 56.82% / 73.42% |
+
+优化版两轮分别耗时 1.10 秒和 0.97 秒。每轮从 `epoch_start = time.perf_counter()` 开始计时，到打印指标后计算差值。两版合计耗时来自训练函数的计时输出，未计入导入、数据准备和保存模型的时间。
+
+本次计时区间内约提速 5 倍。两版都已关闭子进程，所以不能把这 5 倍归因于把 8 个子进程改为 0 个。多项改动同时生效，后运行的一版也可能受预热影响。此次两轮测速与图 3-3 的 20 轮训练是两次独立记录。
