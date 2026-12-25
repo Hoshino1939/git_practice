@@ -1,12 +1,59 @@
-# Git 练习
+# 从卷积原理到 LeNet 训练
 
-本仓库为学习Git的练习仓库将会存储记录git中遇到的问题
+这里记录我学习 PyTorch 和卷积神经网络的过程。第一章用手算理解网络如何提取特征，第二章对照 LeNet-5 和 AlexNet 的结构，第三章用 FashionMNIST 训练分类模型，分析训练轮次对验证结果的影响。
 
-## 神经网络 学习
+[学习笔记](#学习笔记) · [运行 LeNet](#运行-lenet) · [训练结果](#训练结果) · [Git 与树莓派](#git-与树莓派)
 
-本仓库学习目标是完成基于RepVit改进的yolov识别任务将涵盖设计PyTorch与CNN神经网络学习 yolov8 yolov11等课程的学习
+## 学习笔记
 
-在进行神经网络学习时除了作为笔记的md文件还还有实际代码，为了避免不必要的bug实际代码文件往往以对应英文命名
+| 章节 | 从一个问题开始 | 主要内容 |
+| --- | --- | --- |
+| [第一章 · CNN 神经网络算法原理](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/第一章%20CNN神经网络算法原理.md) | 一个卷积核怎样计算出一张特征图？ | 前向传播、损失函数、梯度下降、填充、多通道卷积与池化 |
+| [第二章 · LeNet-5 与 AlexNet](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/第二章Lenex与AlexNet原理.md) | 图片经过每一层后，尺寸和通道数怎样变化？ | 两种经典网络的层次结构、特征提取与分类 |
+| [第三章 · LeNet 网络搭建与训练](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/第三章LeNet网络搭建.md) | 为什么训练到第 100 轮，保存的却是第 87 轮的模型？ | 数据划分、训练与验证循环、最优权重、曲线分析与本机提速 |
 
-## 说明
-本仓库的PyTorch与CNN神经网络笔记根据  https://www.bilibili.com/video/BV1e34y1M7wR/?spm_id_from=333.788.videopod.episodes&vd_source=bbe314569de2e87ad84f89011900d74b&p=9 完成 
+读代码时，可以先打开[训练程序框图](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/picture/lenet-training-flow.png)，从 `model_train.py` 末尾的 `__main__` 入口开始，沿着训练批次、验证批次和训练轮次三条回路往下看。
+
+## 运行 LeNet
+
+在仓库根目录打开终端，激活已安装 PyTorch 和 torchvision 的 Python 环境。下面的命令适用于 Windows PowerShell。
+
+```powershell
+python -m pip install numpy matplotlib pandas torchsummary
+$lenetDir = "PyTorch Framework and Classic Convolutional Neural Networks/LeNet"
+```
+
+| 想做什么 | 脚本 | 运行命令 |
+| --- | --- | --- |
+| 查看 FashionMNIST 的 64 张样本和类别标签 | [plot.py](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/LeNet/plot.py) | `python "$lenetDir/plot.py"` |
+| 检查各层输出形状和参数量 | [model.py](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/LeNet/model.py) | `python "$lenetDir/model.py"` |
+| 训练模型、保存最优权重并绘制曲线 | [model_train.py](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/LeNet/model_train.py) | `python "$lenetDir/model_train.py"` |
+
+首次运行数据可视化或训练脚本时，程序会将 FashionMNIST 下载到当前目录下的 `data/`。可视化脚本把图片放大到 224 × 224 方便查看，训练脚本使用原始的 **28 × 28 单通道图片**。
+
+训练脚本默认运行 100 轮，可在入口处修改 `epochs=100`。程序优先使用 CUDA，不可用时使用 CPU。每次运行都会重新初始化模型，训练结束后将验证准确率最高的权重写入 `LeNet/best_model.pth`。再次训练前，记得另存需要保留的同名文件。
+
+## 训练结果
+
+将 FashionMNIST 的 60,000 张训练图片随机划分为 48,000 张训练样本和 12,000 张验证样本。每批最多 128 张，使用 Adam 优化器，学习率为 0.001。
+
+| 训练轮数 | 最后一轮验证准确率 | 最高验证准确率 | 最佳轮次 | 曲线 |
+| ---: | ---: | ---: | ---: | --- |
+| 20 | 87.05% | 87.05% | 第 20 轮 | [损失](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/picture/lenet-20-loss.png) · [准确率](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/picture/lenet-20-accuracy.png) |
+| 50 | 88.56% | 88.82% | 第 49 轮 | [查看曲线](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/picture/lenet-50-curves.png) |
+| 100 | 89.34% | **89.80%** | **第 87 轮** | [查看曲线](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/picture/lenet-100-curves.png) |
+
+![LeNet 训练 100 轮的损失和准确率曲线，下排放大第 71 至 100 轮](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/picture/lenet-100-curves.png)
+
+在 100 轮实验中，第 87 轮的验证准确率最高，第 90 轮的验证损失最低。脚本按验证准确率选择权重，因此保留了第 87 轮的模型。
+
+三次训练独立运行，初始权重和数据划分可能不同。表中记录的是验证集表现，独立测试集的结果尚未记录。第三章 3.9 节还比较了同一次训练中第 20、50、100 轮的表现。
+
+## Git 与树莓派
+
+- [Git 学习笔记](hello.md) 结合实际提交记录，梳理暂存、分支合并、撤销、远程同步和冲突处理。
+- [从 Windows 远程使用树莓派](Raspberry%20Pi/Raspberry_Pi.md) 记录局域网 SSH、跨网络访问、USB 摄像头取帧和声卡录音回放。
+
+## 课程来源
+
+PyTorch 与 CNN 部分的学习笔记参考了 [B 站课程视频（BV1e34y1M7wR）](https://www.bilibili.com/video/BV1e34y1M7wR/?p=9)，并补充了个人推导、代码调试记录与本机实验结果。
