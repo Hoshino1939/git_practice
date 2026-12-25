@@ -44,25 +44,26 @@ def train_val_data_process():
 def train_model_process(model, train_dataloader, val_dataloader, epochs):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+    model = model.to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=0.001) #优化器
 
 
     criterion = nn.CrossEntropyLoss() #损失函数
 
-    model = model.to(device)
 
     best_model_wts = copy.deepcopy(model.state_dict())
 
-    best_acc = 0.0
+    best_acc = -1.0
 
-    train_loss_list = []
-    val_loss_list = []
-    val_acc_list = []
+    train_loss_all = []
+    train_acc_all = []
+    val_loss_all = []
+    val_acc_all = []
     since = time.time()
 
 
-    for epoch in range(num_epochs):
-        print("Epoch {}/{}".format(epoch, num_epochs - 1))
+    for epoch in range(epochs):
+        print("Epoch {}/{}".format(epoch, epochs - 1))
         print("-" * 10)
 
         #初始化参数
