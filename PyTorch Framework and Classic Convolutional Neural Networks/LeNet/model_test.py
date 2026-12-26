@@ -39,7 +39,7 @@ def test_model_process(model, test_dataloader):
     model = model.to(device)
     model.eval()  # 测试期间始终使用评估模式，只需在循环前设置一次。
 
-    # 在计算设备上累计正确数，避免每批都等待 GPU 把结果传回 CPU。
+    # 在计算设备上累计正确数，最后统一计算准确率。
     test_correct = torch.zeros((), dtype=torch.long, device=device)
     test_num = 0
 
@@ -53,6 +53,10 @@ def test_model_process(model, test_dataloader):
             # N 张图片得到 [N, 10] 的得分矩阵，沿 dim=1 取每行最高分的列号，得到 [N]。
             output = model(test_data_x)
             pre_lab = torch.argmax(output, dim=1)
+
+            # 分别取出预测和真实类别编号，只有“是否正确”需要用 == 比较。
+            for result, label in zip(pre_lab.tolist(), test_data_y.tolist()):
+                print(f"预测值：{result}  真实值：{label}  是否正确：{result == label}")
 
             # 逐项比较预测和标签，True 计为 1。末批不足一批时也按实际张数统计。
             test_correct += torch.sum(pre_lab == test_data_y)
