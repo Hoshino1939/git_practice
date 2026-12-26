@@ -38,6 +38,8 @@ def test_model_process(model, test_dataloader):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model = model.to(device)
     model.eval()  # 测试期间始终使用评估模式，只需在循环前设置一次。
+    # FashionMNIST 的类别编号就是 classes 的下标，例如 0 对应 T-shirt/top，6 对应 Shirt。
+    class_names = test_dataloader.dataset.classes
 
     # 在计算设备上累计正确数，最后统一计算准确率。
     test_correct = torch.zeros((), dtype=torch.long, device=device)
@@ -54,9 +56,9 @@ def test_model_process(model, test_dataloader):
             output = model(test_data_x)
             pre_lab = torch.argmax(output, dim=1)
 
-            # 分别取出预测和真实类别编号，只有“是否正确”需要用 == 比较。
+            # 用编号查出服装名称用于显示，判断是否正确时仍比较编号。
             for result, label in zip(pre_lab.tolist(), test_data_y.tolist()):
-                print(f"预测值：{result}  真实值：{label}  是否正确：{result == label}")
+                print(f"预测值：{class_names[result]:<12}  真实值：{class_names[label]:<12}  是否正确：{result == label}")
 
             # 逐项比较预测和标签，True 计为 1。末批不足一批时也按实际张数统计。
             test_correct += torch.sum(pre_lab == test_data_y)
