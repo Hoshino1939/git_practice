@@ -11,7 +11,7 @@ from model import LeNet
 # 以脚本所在目录为起点，从不同工作目录启动时也能找到同一份数据和权重。
 MODEL_DIR = Path(__file__).resolve().parent
 DATA_DIR = MODEL_DIR.parent.parent / "data"
-WEIGHTS_PATH = MODEL_DIR / "best_model20.pth"
+WEIGHTS_PATH = MODEL_DIR / "best_model50.pth"
 
 
 def test_data_process():
