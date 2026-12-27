@@ -30,7 +30,7 @@ $lenetDir = "PyTorch Framework and Classic Convolutional Neural Networks/LeNet"
 | 检查各层输出形状和参数量 | [model.py](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/LeNet/model.py) | `python "$lenetDir/model.py"` |
 | 训练模型、保存最优权重并绘制曲线 | [model_train.py](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/LeNet/model_train.py) | `python "$lenetDir/model_train.py"` |
 
-首次运行数据可视化或训练脚本时，程序会将 FashionMNIST 下载到当前目录下的 `data/`。可视化脚本把图片放大到 224 × 224 方便查看，训练脚本使用原始的 **28 × 28 单通道图片**。
+从仓库根目录运行时，`plot.py` 和 `model_train.py` 会先检查 `./data/` 下的 FashionMNIST 数据。仓库已包含这套数据，文件完整时直接读取，缺失时才尝试下载。可视化脚本把图片放大到 224 × 224 方便查看，训练脚本使用原始的 **28 × 28 单通道图片**。
 
 训练脚本默认运行 100 轮，可在入口处修改 `epochs=100`。程序优先使用 CUDA，不可用时使用 CPU。每次运行都会重新初始化模型，训练结束后将验证准确率最高的权重写入 `LeNet/best_model.pth`。再次训练前，记得另存需要保留的同名文件。
 
