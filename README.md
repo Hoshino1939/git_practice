@@ -1,6 +1,6 @@
 # 从卷积原理到 LeNet 训练
 
-这里记录我学习 PyTorch 和卷积神经网络的过程。第一章用手算理解网络如何提取特征，第二章对照 LeNet-5 和 AlexNet 的结构，第三章用 FashionMNIST 训练分类模型，分析训练轮次对验证结果的影响。第四章跟着一张图片走完前向传播，再看一个批次的损失如何通过反向传播和 Adam 改变权重。第五章对照 LeNet 与 AlexNet，从连续卷积、重叠池化讲到全连接层的参数量、计算量和 Dropout。
+这里记录我学习 PyTorch 和卷积神经网络的过程。第一章用手算理解网络如何提取特征，第二章对照 LeNet-5 和 AlexNet 的结构，第三章用 FashionMNIST 训练分类模型，分析训练轮次对验证结果的影响。第四章跟着一张图片走完前向传播，再看一个批次的损失如何通过反向传播和 Adam 改变权重。第五章跟随一张照片走过 AlexNet，理解分组卷积怎样交换信息、连续卷积怎样扩大感受野，以及模型怎样学习和分类。
 
 [学习笔记](#学习笔记) · [运行 LeNet](#运行-lenet) · [训练结果](#训练结果) · [Git 与树莓派](#git-与树莓派)
 
@@ -12,7 +12,7 @@
 | [第二章 · LeNet-5 与 AlexNet](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/第二章Lenex与AlexNet原理.md) | 图片经过每一层后，尺寸和通道数怎样变化？ | 两种经典网络的层次结构、特征提取与分类 |
 | [第三章 · LeNet 网络搭建与训练](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/第三章LeNet网络搭建.md) | 为什么训练到第 100 轮，保存的却是第 87 轮的模型？ | 数据划分、训练与验证循环、最优权重、曲线分析与本机提速 |
 | [第四章 · LeNet 的前向传播与训练原理](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/第四章前三章总结.md) | 模型怎样给一张图片打分，又怎样从预测误差中学习？ | 特征提取、分类得分、交叉熵、反向传播与 Adam 更新 |
-| [第五章 · AlexNet 算法与原理](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/第五章AlexNet算法与原理.md) | 为什么连续做三次卷积才池化？ | 感受野、ReLU、重叠池化、全连接层与乘加次数、Dropout 和批次形状 |
+| [第五章 · AlexNet 算法与原理](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/第五章AlexNet算法与原理.md) | AlexNet 怎样从局部线索判断整张照片的类别？ | ReLU、局部响应归一化、重叠池化、分组卷积、感受野、训练与多视角预测 |
 
 读代码时，可以先打开[100 轮训练程序框图](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/picture/lenet-train-100-flow.png)，从 `model_train.py` 末尾的 `__main__` 入口开始，沿着训练批次、验证批次和训练轮次三条回路往下看。
 
