@@ -14,7 +14,7 @@
 | [第四章 · LeNet 的前向传播与训练原理](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/第四章前三章总结.md) | 模型怎样给一张图片打分，又怎样从预测误差中学习？ | 特征提取、分类得分、交叉熵、反向传播与 Adam 更新 |
 | [第五章 · AlexNet 算法与原理](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/第五章AlexNet算法与原理.md) | AlexNet 怎样从局部线索判断整张照片的类别？ | ReLU、局部响应归一化、重叠池化、分组卷积、感受野、训练与多视角预测 |
 | [第六章 · VGG 算法原理与实战](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/第六章VGG算法原理与实战.md) | 只用 3 × 3 的卷积，为什么能看到大半张脸？ | 对比 AlexNet、五个卷积块、感受野与参数量、VGG-16 预训练模型推理 |
-| [第七章 · GoogLeNet 原理与实战](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/第七章GoogLeNet原理与.md) | 四条路径都读入 192 个通道，为什么最后拼成 256 个？ | Inception 多尺度特征提取、1 × 1 卷积降维、通道拼接和 PyTorch 实现 |
+| [第七章 · GoogLeNet 原理与实战](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/第七章GoogLeNet原理与.md) | 四条路径都读入 192 个通道，为什么最后拼成 256 个？ | Inception 多尺度特征提取、1 × 1 卷积、通道拼接、全局平均池化与分类头 |
 
 读代码时，可以先打开[100 轮训练程序框图](PyTorch%20Framework%20and%20Classic%20Convolutional%20Neural%20Networks/picture/lenet-train-100-flow.png)，从 `model_train.py` 末尾的 `__main__` 入口开始，沿着训练批次、验证批次和训练轮次三条回路往下看。
 
