@@ -485,4 +485,4 @@ train_process.to_csv(Path(__file__).with_name("training_history.csv"), index=Fal
 
 仅凭图 7-8 的一次训练，无法判断 128 和 144 哪一种泛化更好。要比较两者，先保存相同的训练集和验证集索引，再只改这一处通道数，分别记录验证表现与计算开销。
 
-[回看第六章 VGG](第六章VGG算法原理与实战.md) · [返回学习目录](../README.md)
+[回看第六章 VGG](第六章VGG算法原理与实战.md) · [下一章 ResNet](第八章ResNet原理与实战.md) · [返回学习目录](../README.md)
